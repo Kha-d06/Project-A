@@ -1,6 +1,7 @@
 import base64
 import os
 
+import pytest
 from sqlalchemy.orm import Session
 
 from app.models import Vault
@@ -74,3 +75,75 @@ def test_vault_needs_a_session(db: Session) -> None:
     owner.headers.pop("x-csrf-token", None)
     owner.headers.pop("X-CSRF-Token", None)
     assert owner.put(f"{API}/vault", json=body(None)).status_code in (401, 403)
+
+
+ARGON2ID = {"name": "Argon2id", "memory_kib": 65_536, "passes": 3, "parallelism": 1}
+
+
+def test_argon2id_vaults_are_accepted_within_bounds(db: Session) -> None:
+    owner, _ = account(db, "vault-argon@example.com")
+    assert (
+        owner.put(f"{API}/vault", json=body(None, kdf={**ARGON2ID, "salt": b64(16)})).status_code
+        == 200
+    )
+    assert owner.get(f"{API}/vault").json()["kdf"]["name"] == "Argon2id"
+    for weaker in (
+        {**ARGON2ID, "memory_kib": 1024},
+        {**ARGON2ID, "passes": 1},
+        {**ARGON2ID, "parallelism": 4},
+        {**ARGON2ID, "salt": b64(4)},
+        {"name": "scrypt", "salt": b64(16)},
+    ):
+        response = owner.put(
+            f"{API}/vault", json=body(1, kdf={**weaker, "salt": weaker.get("salt", b64(16))})
+        )
+        assert response.status_code == 422, weaker
+
+
+def test_a_pbkdf2_vault_moves_to_argon2id_and_never_back(db: Session) -> None:
+    owner, _ = account(db, "vault-move@example.com")
+    legacy = body(None)
+    assert owner.put(f"{API}/vault", json=legacy).status_code == 200
+    # Old vaults keep saving as they are.
+    assert owner.put(f"{API}/vault", json={**legacy, "expected_version": 1}).status_code == 200
+    # The move: same contents, new wrapping under Argon2id.
+    moved = {
+        **legacy,
+        "kdf": {**ARGON2ID, "salt": b64(16)},
+        "wrapped_key": b64(60),
+        "expected_version": 2,
+    }
+    assert owner.put(f"{API}/vault", json=moved).json()["version"] == 3
+    # A stale or tampered client can't put PBKDF2 back.
+    back = owner.put(f"{API}/vault", json={**legacy, "expected_version": 3})
+    assert back.status_code == 422
+    assert back.json()["error"]["code"] == "vault_kdf_downgrade"
+    assert owner.get(f"{API}/vault").json()["kdf"]["name"] == "Argon2id"
+
+
+def test_the_migration_kill_switch_stops_new_moves_only(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import get_settings
+
+    owner, _ = account(db, "vault-switch@example.com")
+    legacy = body(None)
+    assert owner.put(f"{API}/vault", json=legacy).status_code == 200
+    monkeypatch.setattr(get_settings(), "vault_kdf_migration_enabled", False)
+    assert owner.get(f"{API}/vault").json()["kdf_migration"] is False
+    moved = {
+        **legacy,
+        "kdf": {**ARGON2ID, "salt": b64(16)},
+        "wrapped_key": b64(60),
+        "expected_version": 1,
+    }
+    refused = owner.put(f"{API}/vault", json=moved)
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "vault_migration_disabled"
+    # Nothing changed, and ordinary saves still work.
+    assert owner.get(f"{API}/vault").json()["kdf"]["name"] == "PBKDF2-SHA256"
+    assert owner.put(f"{API}/vault", json={**legacy, "expected_version": 1}).status_code == 200
+    # A brand-new vault is still created with Argon2id.
+    other, _ = account(db, "vault-switch-new@example.com")
+    fresh = {**legacy, "kdf": {**ARGON2ID, "salt": b64(16)}}
+    assert other.put(f"{API}/vault", json=fresh).status_code == 200

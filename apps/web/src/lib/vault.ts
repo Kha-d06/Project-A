@@ -1,8 +1,14 @@
 /**
  * End-to-end encrypted password vault (browser side).
  *
- * - The master password never leaves the browser. PBKDF2-SHA256 (600,000
- *   iterations, random 16-byte salt) turns it into a key-encryption key.
+ * - The master password never leaves the browser. Argon2id (64 MiB, 3 passes,
+ *   1 lane, random 16-byte salt; libsodium's crypto_pwhash) turns it into a
+ *   key-encryption key. Vaults created before that use PBKDF2-SHA256 (600,000
+ *   iterations) and are moved to Argon2id after a successful unlock, by
+ *   re-wrapping the same vault key: the contents aren't re-encrypted, and the
+ *   old wrapping stays in place until the new one is verified and saved
+ *   (docs/vault-migration-spec.md). The KDF and its parameters are stored
+ *   with the vault, and checked against fixed bounds before use.
  * - A random AES-256-GCM vault key encrypts the vault. It is stored on the
  *   server only wrapped (encrypted) by the key-encryption key, and is held in
  *   memory as a non-extractable CryptoKey while the vault is unlocked.
@@ -14,7 +20,15 @@
  * - Changing the master password generates a new vault key and re-encrypts.
  */
 
+import sodium from "libsodium-wrappers-sumo";
+
 export const KDF_ITERATIONS = 600_000;
+/** The weakest PBKDF2 setting still opened (the server's own floor). */
+export const MIN_PBKDF2_ITERATIONS = 310_000;
+/** New and migrated vaults. */
+export const ARGON2ID_DEFAULT = { memory_kib: 65_536, passes: 3, parallelism: 1 } as const;
+/** Accepted range: never below OWASP's minimum (19 MiB, 2 passes), never absurdly high. */
+export const ARGON2ID_BOUNDS = { memory_kib: [19_456, 1_048_576], passes: [2, 10] } as const;
 export const MIN_MASTER_LENGTH = 12;
 const PAD_TO = 1024;
 
@@ -56,11 +70,23 @@ export interface VaultDoc {
   };
 }
 
+export type KdfParams =
+  | { name: "PBKDF2-SHA256"; iterations: number; salt: string }
+  | { name: "Argon2id"; memory_kib: number; passes: number; parallelism: 1; salt: string };
+
+export class UnsupportedKdf extends Error {
+  constructor(reason: string) {
+    super(reason);
+  }
+}
+
 export interface StoredVault {
-  kdf: { name: "PBKDF2-SHA256"; iterations: number; salt: string };
+  kdf: KdfParams;
   wrapped_key: string;
   data: string;
   version: number;
+  /** Whether the server currently accepts moving this vault to Argon2id (kill switch). Absent on older servers. */
+  kdf_migration?: boolean;
 }
 
 export class WrongMasterPassword extends Error {
@@ -93,15 +119,66 @@ function aad(userId: string, purpose: "key" | "data"): Uint8Array<ArrayBuffer> {
   return encoder.encode(`sentinel-vault:1:${userId}:${purpose}`);
 }
 
-async function keyEncryptionKey(master: string, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<CryptoKey> {
+/** Refuses parameters outside the bounds, whoever supplied them (the server included). */
+export function checkKdf(kdf: KdfParams): KdfParams {
+  const saltBytes = (() => {
+    try {
+      return fromBase64(kdf.salt).length;
+    } catch {
+      return 0;
+    }
+  })();
+  if (saltBytes < 16 || saltBytes > 64) throw new UnsupportedKdf("The vault's key-derivation salt is invalid.");
+  if (kdf.name === "PBKDF2-SHA256") {
+    if (!Number.isInteger(kdf.iterations) || kdf.iterations < MIN_PBKDF2_ITERATIONS || kdf.iterations > 10_000_000) {
+      throw new UnsupportedKdf("The vault's key-derivation settings are weaker than Qalaa allows.");
+    }
+    return kdf;
+  }
+  if (kdf.name === "Argon2id") {
+    const [minMem, maxMem] = ARGON2ID_BOUNDS.memory_kib;
+    const [minPasses, maxPasses] = ARGON2ID_BOUNDS.passes;
+    if (!Number.isInteger(kdf.memory_kib) || kdf.memory_kib < minMem || kdf.memory_kib > maxMem || !Number.isInteger(kdf.passes) || kdf.passes < minPasses || kdf.passes > maxPasses || kdf.parallelism !== 1) {
+      throw new UnsupportedKdf("The vault's key-derivation settings are outside what Qalaa allows.");
+    }
+    return kdf;
+  }
+  throw new UnsupportedKdf("This vault was saved by a newer version of Qalaa. Update the app or extension to open it.");
+}
+
+/** Raw Argon2id output (32 bytes), via libsodium's audited implementation. */
+export async function argon2id(master: string, salt: Uint8Array, memoryKib: number, passes: number): Promise<Uint8Array<ArrayBuffer>> {
+  await sodium.ready;
+  // The NFC string is UTF-8-encoded by libsodium itself (the same bytes as TextEncoder);
+  // the salt is copied so its type is this realm's Uint8Array whatever the caller passed.
+  const out = sodium.crypto_pwhash(32, master.normalize("NFC"), Uint8Array.from(salt), passes, memoryKib * 1024, sodium.crypto_pwhash_ALG_ARGON2ID13);
+  return new Uint8Array(out);
+}
+
+async function keyEncryptionKey(master: string, kdf: KdfParams): Promise<CryptoKey> {
+  checkKdf(kdf);
+  const salt = fromBase64(kdf.salt);
+  if (kdf.name === "Argon2id") {
+    const raw = await argon2id(master, salt, kdf.memory_kib, kdf.passes);
+    try {
+      return await crypto.subtle.importKey("raw", raw, { name: "AES-GCM", length: 256 }, false, ["wrapKey", "unwrapKey"]);
+    } finally {
+      raw.fill(0);
+    }
+  }
   const material = await crypto.subtle.importKey("raw", encoder.encode(master.normalize("NFC")), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: kdf.iterations },
     material,
     { name: "AES-GCM", length: 256 },
     false,
     ["wrapKey", "unwrapKey"],
   );
+}
+
+/** Fresh Argon2id parameters with a new salt. */
+export function newArgon2idKdf(): KdfParams {
+  return { name: "Argon2id", ...ARGON2ID_DEFAULT, salt: toBase64(random(16)) };
 }
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -134,49 +211,89 @@ export async function decryptDoc(key: CryptoKey, data: string, userId: string): 
 }
 
 /** A new vault key, wrapped under the master password. Returns the key in non-extractable form. */
-async function newVaultKey(master: string, userId: string, iterations: number) {
-  const salt = random(16);
-  const kek = await keyEncryptionKey(master, salt, iterations);
+async function newVaultKey(master: string, userId: string, kdf: KdfParams) {
+  const kek = await keyEncryptionKey(master, kdf);
   const extractable = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
-  const iv = random(12);
-  const wrapped = await crypto.subtle.wrapKey("raw", extractable, kek, { name: "AES-GCM", iv, additionalData: aad(userId, "key") });
-  const wrappedKey = concat(iv, new Uint8Array(wrapped));
+  const wrappedKey = await wrapWith(kek, extractable, userId);
   const key = await unwrap(kek, wrappedKey, userId);
-  return { key, kdf: { name: "PBKDF2-SHA256" as const, iterations, salt: toBase64(salt) }, wrapped_key: toBase64(wrappedKey) };
+  return { key, kdf, wrapped_key: toBase64(wrappedKey) };
 }
 
-function unwrap(kek: CryptoKey, wrappedKey: Uint8Array<ArrayBuffer>, userId: string): Promise<CryptoKey> {
+async function wrapWith(kek: CryptoKey, vaultKey: CryptoKey, userId: string): Promise<Uint8Array<ArrayBuffer>> {
+  const iv = random(12);
+  const wrapped = await crypto.subtle.wrapKey("raw", vaultKey, kek, { name: "AES-GCM", iv, additionalData: aad(userId, "key") });
+  return concat(iv, new Uint8Array(wrapped));
+}
+
+function unwrap(kek: CryptoKey, wrappedKey: Uint8Array<ArrayBuffer>, userId: string, extractable = false): Promise<CryptoKey> {
   return crypto.subtle.unwrapKey(
     "raw",
     wrappedKey.slice(12),
     kek,
     { name: "AES-GCM", iv: wrappedKey.slice(0, 12), additionalData: aad(userId, "key") },
     { name: "AES-GCM", length: 256 },
-    false,
+    extractable,
     ["encrypt", "decrypt"],
   );
 }
 
-export async function createVault(master: string, userId: string, doc: VaultDoc = { format: 1, items: [] }, iterations = KDF_ITERATIONS) {
-  const fresh = await newVaultKey(master, userId, iterations);
+/** A new vault, protected with Argon2id (or the given parameters, for tests and the old format). */
+export async function createVault(master: string, userId: string, doc: VaultDoc = { format: 1, items: [] }, kdf: KdfParams = newArgon2idKdf()) {
+  const fresh = await newVaultKey(master, userId, kdf);
   return { key: fresh.key, stored: { kdf: fresh.kdf, wrapped_key: fresh.wrapped_key, data: await encryptDoc(fresh.key, doc, userId) } };
 }
 
-export async function unlockVault(stored: Pick<StoredVault, "kdf" | "wrapped_key" | "data">, master: string, userId: string) {
-  if (stored.kdf.name !== "PBKDF2-SHA256") throw new Error("Unknown key-derivation method.");
-  const kek = await keyEncryptionKey(master, fromBase64(stored.kdf.salt), stored.kdf.iterations);
+export interface Unlocked {
+  key: CryptoKey;
+  doc: VaultDoc;
+  /** The vault still uses PBKDF2: migrateVault() should move it to Argon2id. */
+  needsMigration: boolean;
+}
+
+export async function unlockVault(stored: Pick<StoredVault, "kdf" | "wrapped_key" | "data">, master: string, userId: string): Promise<Unlocked> {
+  const kek = await keyEncryptionKey(master, stored.kdf);
   let key: CryptoKey;
   try {
     key = await unwrap(kek, fromBase64(stored.wrapped_key), userId);
   } catch {
     throw new WrongMasterPassword();
   }
-  return { key, doc: await decryptDoc(key, stored.data, userId) };
+  return { key, doc: await decryptDoc(key, stored.data, userId), needsMigration: stored.kdf.name === "PBKDF2-SHA256" };
 }
 
-/** Everything new: salt, key-encryption key, vault key and ciphertext. */
-export function changeMasterPassword(newMaster: string, userId: string, doc: VaultDoc, iterations = KDF_ITERATIONS) {
-  return createVault(newMaster, userId, doc, iterations);
+/**
+ * The same vault key wrapped under Argon2id instead of PBKDF2, for the caller to
+ * save with the vault's current version (a conflict means another device saved
+ * first: keep the old wrapping and try at the next unlock). The contents aren't
+ * re-encrypted. Before returning, the new wrapping is opened again from the
+ * master password and used to decrypt the stored contents, so a wrapping that
+ * wouldn't open is never offered for saving.
+ */
+export async function migrateVault(stored: Pick<StoredVault, "kdf" | "wrapped_key" | "data">, master: string, userId: string, kdf: KdfParams = newArgon2idKdf()) {
+  if (stored.kdf.name !== "PBKDF2-SHA256") throw new UnsupportedKdf("This vault doesn't need moving.");
+  if (kdf.name !== "Argon2id") throw new UnsupportedKdf("Vaults are only moved to Argon2id.");
+  const oldKek = await keyEncryptionKey(master, stored.kdf);
+  let vaultKey: CryptoKey;
+  try {
+    // Extractable only here, to wrap it again; the working key stays non-extractable.
+    vaultKey = await unwrap(oldKek, fromBase64(stored.wrapped_key), userId, true);
+  } catch {
+    throw new WrongMasterPassword();
+  }
+  const wrapped = await wrapWith(await keyEncryptionKey(master, kdf), vaultKey, userId);
+  const check = await unwrap(await keyEncryptionKey(master, kdf), wrapped, userId);
+  await decryptDoc(check, stored.data, userId);
+  return { kdf, wrapped_key: toBase64(wrapped), data: stored.data };
+}
+
+/** Everything new: salt, key-encryption key (Argon2id), vault key and ciphertext. */
+export function changeMasterPassword(newMaster: string, userId: string, doc: VaultDoc, kdf: KdfParams = newArgon2idKdf()) {
+  return createVault(newMaster, userId, doc, kdf);
+}
+
+/** Whether the vault is protected less strongly than this device last saw (served an old copy). */
+export function kdfDowngraded(previous: KdfParams["name"] | null, current: KdfParams["name"]): boolean {
+  return previous === "Argon2id" && current !== "Argon2id";
 }
 
 export function newItem(kind: VaultItemKind, fields: Partial<VaultItem> = {}, now = new Date()): VaultItem {

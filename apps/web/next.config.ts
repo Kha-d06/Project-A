@@ -4,6 +4,12 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   output: "standalone",
+  // Subresource Integrity: every script tag Next renders carries a SHA-384 hash of
+  // the file, so a modified chunk (a tampered CDN or proxy cache) is refused by
+  // the browser. Works alongside the per-request nonce in src/proxy.ts.
+  experimental: {
+    sri: { algorithm: "sha384" },
+  },
   // API calls go through src/app/api/v1/[...path]/route.ts on this origin, so the
   // session cookie stays first-party and the API needs no CORS allowance.
   async headers() {

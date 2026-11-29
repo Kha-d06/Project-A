@@ -1,7 +1,8 @@
 """End-to-end encrypted password vault.
 
-The browser derives a key from the master password (PBKDF2-SHA256), uses it to
-wrap a random vault key, and encrypts the vault with that key (AES-256-GCM).
+The browser derives a key from the master password (Argon2id; vaults made
+before that use PBKDF2-SHA256 until they are re-wrapped at the next unlock),
+uses it to wrap a random vault key, and encrypts the vault with that key (AES-256-GCM).
 This API only stores and returns the ciphertext, so neither Qalaa nor
 anyone with database access can read a vault. That also means a forgotten
 master password cannot be recovered.
@@ -19,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api.auth import record_event
 from app.api.deps import Db, SessionUser
 from app.core import rate_limit
+from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.core.rate_limit import RateLimit
 from app.core.security import verify_password
@@ -46,17 +48,35 @@ def _decoded_length(value: str) -> int:
         raise ValueError("must be base64") from exc
 
 
-class Kdf(BaseModel):
+def _check_salt(value: str) -> str:
+    if not 16 <= _decoded_length(value) <= 64:
+        raise ValueError("salt must be 16 to 64 bytes")
+    return value
+
+
+class Pbkdf2Kdf(BaseModel):
+    """Vaults made before Argon2id; still accepted so they keep opening and saving."""
+
     name: Literal["PBKDF2-SHA256"]
     iterations: int = Field(ge=MIN_ITERATIONS, le=MAX_ITERATIONS)
     salt: str = Field(max_length=100)
 
-    @field_validator("salt")
-    @classmethod
-    def salt_size(cls, value: str) -> str:
-        if not 16 <= _decoded_length(value) <= 64:
-            raise ValueError("salt must be 16 to 64 bytes")
-        return value
+    _salt = field_validator("salt")(_check_salt)
+
+
+class Argon2idKdf(BaseModel):
+    """The same bounds the client enforces (apps/web/src/lib/vault.ts)."""
+
+    name: Literal["Argon2id"]
+    memory_kib: int = Field(ge=19_456, le=1_048_576)
+    passes: int = Field(ge=2, le=10)
+    parallelism: Literal[1]
+    salt: str = Field(max_length=100)
+
+    _salt = field_validator("salt")(_check_salt)
+
+
+Kdf = Annotated[Pbkdf2Kdf | Argon2idKdf, Field(discriminator="name")]
 
 
 class VaultIn(BaseModel):
@@ -88,6 +108,8 @@ class VaultOut(BaseModel):
     data: str
     version: int
     updated_at: Any
+    # Whether this server accepts moving the vault from PBKDF2 to Argon2id now.
+    kdf_migration: bool
 
 
 class VaultSaved(BaseModel):
@@ -111,6 +133,7 @@ def get_vault(db: Db, user: SessionUser) -> VaultOut:
         data=vault.data,
         version=vault.version,
         updated_at=vault.updated_at,
+        kdf_migration=get_settings().vault_kdf_migration_enabled,
     )
 
 
@@ -138,6 +161,26 @@ def save_vault(body: VaultIn, request: Request, db: Db, user: SessionUser) -> Va
                 "vault_conflict",
                 "Your vault was changed on another device. Reload it, then make your change again.",
                 details={"version": vault.version},
+            )
+        # A vault that has moved to Argon2id is never saved back under PBKDF2: a
+        # stale or tampered client can't quietly weaken it.
+        if vault.kdf.get("name") == "Argon2id" and body.kdf.name != "Argon2id":
+            raise ApiError(
+                422,
+                "vault_kdf_downgrade",
+                "This vault is protected with Argon2id and can't be saved with a weaker setting. "
+                "Update the app or extension.",
+            )
+        if (
+            vault.kdf.get("name") == "PBKDF2-SHA256"
+            and body.kdf.name == "Argon2id"
+            and not get_settings().vault_kdf_migration_enabled
+        ):
+            raise ApiError(
+                422,
+                "vault_migration_disabled",
+                "Moving vaults to Argon2id is turned off on this server for now. "
+                "Your vault is unchanged.",
             )
         if body.kdf.model_dump() != vault.kdf or body.wrapped_key != vault.wrapped_key:
             record_event(db, request, user, "vault_master_password_changed")

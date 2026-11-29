@@ -32,7 +32,9 @@ export function createManifest({ version, serverOrigin, browser = "chrome", rule
     // EasyList / EasyPrivacy compiled at build time, off until the person turns ad blocking on.
     ...(ruleResources.length ? { declarative_net_request: { rule_resources: ruleResources } } : {}),
     content_security_policy: {
-      extension_pages: "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      // 'wasm-unsafe-eval' lets the vault's Argon2id (libsodium, WebAssembly) compile; it
+      // doesn't allow eval() or new Function() for JavaScript.
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     },
   };
 

@@ -1,3 +1,4 @@
+import type { KdfParams } from "../../../web/src/lib/vault";
 import type { ScreenTimeRule } from "./screentime";
 import type { CheckResult, ServerVerdict } from "./types";
 
@@ -299,7 +300,7 @@ export async function askAssistant(
 
 export interface StoredVaultResponse {
   user_id: string;
-  kdf: { name: "PBKDF2-SHA256"; iterations: number; salt: string };
+  kdf: KdfParams;
   wrapped_key: string;
   data: string;
   version: number;

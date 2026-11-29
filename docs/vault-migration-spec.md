@@ -1,10 +1,23 @@
 # Vault key-derivation migration: specification for review
 
-**Status: proposal. Nothing here is implemented.** No code that writes the new
-format may merge until an independent reviewer has signed off on §10, and no
-release may *write* the new format until the "read" release (§6, release A) has
-been out for the agreed period. Current behaviour is specified in
-[vault-crypto.md](vault-crypto.md).
+**Status: implemented, pending external cryptographic review (§10).** The
+project owner approved implementation before review. §§3–5.3, the kill switch
+(§6) and the downgrade warning (§7) are in the code; the recovery kit (§5.4) and
+the device measurements (§8) are not done. **No public launch of the vault until
+the §10 sign-off.** Implementation and passing tests are not cryptographic
+approval. Current behaviour is specified in [vault-crypto.md](vault-crypto.md).
+
+| § | Item | State |
+|---|---|---|
+| 3, 4 | Argon2id KEK, stored `kdf` metadata, bounds | Done: `vault.ts`, `services/api/app/api/vault.py` |
+| 5.1 | Unlock both formats | Done |
+| 5.2 | Migrate at unlock, verified before save, `expected_version` | Done; tests in `vault.test.ts` and `vault-migration.test.tsx` |
+| 5.3 | Change of master password → Argon2id | Done |
+| 5.4 | Recovery kit | **Not done** |
+| 6 | Kill switch `VAULT_KDF_MIGRATION_ENABLED` | Done, default on. Releases A and B collapsed: no client has been released (vault-crypto.md §5). |
+| 7 | Server refuses downgrade; client warns on a downgrade it has seen | Done |
+| 8 | Known-answer vectors, round trips, interrupted save, bounds | Done. RFC 9106 vectors don't apply (they use secret and associated data, which `crypto_pwhash` doesn't expose); vectors were cross-checked against the reference implementation via argon2-cffi instead. Failure injection for out-of-memory and device timing: **not done**. |
+| 10 | External review | **Outstanding** |
 
 ## 1. Goals and non-goals
 
@@ -15,7 +28,7 @@ been out for the agreed period. Current behaviour is specified in
 
 **Non-goals:**
 - Changing the vault cipher (AES-256-GCM stays) or the document format.
-- Changing sharing (format v2 for sharing is a separate change, audit QA-14).
+- Changing sharing (shared-entry format 2 is specified separately, in vault-crypto.md §3).
 - Server-side password reset (impossible by design).
 
 ## 2. Current key hierarchy (format 1, deployed)

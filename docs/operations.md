@@ -147,6 +147,18 @@ hardware.
 | `SENTINEL_METRICS_TOKEN` | Change in `.env` and in the Prometheus token file | Monitoring only. |
 | Third-party keys (Web Risk, VirusTotal, HIBP, Telegram, WhatsApp, SMTP, VAPID) | At the provider, then in `.env` | Changing the VAPID keys drops every browser-notification subscription. |
 
+## Self-hosting the password vault: what you take on
+
+Running your own Qalaa server makes you part of every vault user's trust base.
+[vault-crypto.md §6](vault-crypto.md#6-web-vault-trust-model) has the full model.
+
+- **You serve the code that encrypts.** The web vault runs whatever JavaScript your server sends. A compromised server, or a malicious operator, can capture master passwords as they're typed. Integrity hashes and the CSP don't help here, because they come from the same server. Tell your users to prefer the extension or the native app for vault work.
+- **Keep the security headers intact.** A reverse proxy or CDN in front of the web app must pass `Content-Security-Policy` through unchanged and must not inject scripts (analytics, "speed" optimisers, chat widgets). Check with `curl -sI https://<your host>/dashboard/passwords | grep -i content-security`.
+- **TLS and patching are yours.** Serve only HTTPS (HSTS is sent), and follow Qalaa releases: a vault fix reaches your users only when you upgrade.
+- **Backups hold old key wrappings.** A backup taken before a vault moved to Argon2id still has the PBKDF2 wrapping. Expire backups older than the migration window, and protect them like the live database.
+- **Migration kill switch.** `VAULT_KDF_MIGRATION_ENABLED=false` stops new PBKDF2 → Argon2id moves (for example if you still have extension builds older than this change in use). Vaults already moved keep working.
+- **External review is pending.** The vault's Argon2id and sharing format 2 haven't had an independent cryptographic review yet (vault-crypto.md). Don't present the vault to your users as reviewed.
+
 ## Incidents
 
 1. **Decide whether it is a security incident** (for example a leaked secret, an unexpected admin account, or data showing up elsewhere). If so, rotate the affected secrets first and keep the logs.

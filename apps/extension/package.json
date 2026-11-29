@@ -19,6 +19,7 @@
     "vitest": "5.1.0"
   },
   "dependencies": {
+    "libsodium-wrappers-sumo": "0.8.4",
     "tldts": "7.4.22"
   }
 }

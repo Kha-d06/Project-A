@@ -7,7 +7,9 @@ export function proxy(request: NextRequest) {
 
   const policy = [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
+    // 'wasm-unsafe-eval' lets the vault compile libsodium's WebAssembly (Argon2id).
+    // It allows WebAssembly compilation only, not eval() or new Function().
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'${isDev ? " 'unsafe-eval'" : ""}`,
     // React style props and chart rendering use inline style attributes, which a
     // nonce cannot cover. Scripts, the actual XSS vector, stay nonce-locked.
     "style-src 'self' 'unsafe-inline'",
@@ -21,6 +23,7 @@ export function proxy(request: NextRequest) {
     "base-uri 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",
+    ...(isDev ? [] : ["upgrade-insecure-requests"]),
   ].join("; ");
 
   const requestHeaders = new Headers(request.headers);

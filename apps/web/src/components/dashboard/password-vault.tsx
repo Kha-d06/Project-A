@@ -28,6 +28,8 @@ import {
   decryptDoc,
   encryptDoc,
   newItem,
+  kdfDowngraded,
+  migrateVault,
   unlockVault,
 } from "@/lib/vault";
 import { exportCsv, healthReport, importCsv, strengthLevel } from "@/lib/vault-tools";
@@ -130,10 +132,39 @@ function CreateVault({ userId, onCreated }: { userId: string; onCreated: (key: C
   );
 }
 
-function UnlockVault({ stored, userId, notice, onUnlocked }: { stored: StoredVault; userId: string; notice: string | null; onUnlocked: (key: CryptoKey, doc: VaultDoc) => void }) {
+/** The strongest key derivation this browser has seen for the account, to notice an old copy being served. */
+const KDF_SEEN = (userId: string) => `qalaa-vault-kdf:${userId}`;
+function seenKdf(userId: string): StoredVault["kdf"]["name"] | null {
+  try {
+    const value = window.localStorage.getItem(KDF_SEEN(userId));
+    return value === "Argon2id" || value === "PBKDF2-SHA256" ? value : null;
+  } catch {
+    return null;
+  }
+}
+function rememberKdf(userId: string, name: StoredVault["kdf"]["name"]) {
+  try {
+    if (name === "Argon2id" || seenKdf(userId) === null) window.localStorage.setItem(KDF_SEEN(userId), name);
+  } catch {
+    // private mode: no memory, no downgrade warning
+  }
+}
+
+export function UnlockVault({
+  stored,
+  userId,
+  notice,
+  onUnlocked,
+}: {
+  stored: StoredVault;
+  userId: string;
+  notice: string | null;
+  onUnlocked: (key: CryptoKey, doc: VaultDoc, stored: StoredVault, warning: string | null) => void;
+}) {
   const v = useVaultText();
   const [master, setMaster] = useState("");
   const [pending, setPending] = useState(false);
+  const [migrating, setMigrating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (event: FormEvent) => {
@@ -141,9 +172,27 @@ function UnlockVault({ stored, userId, notice, onUnlocked }: { stored: StoredVau
     setPending(true);
     setError(null);
     try {
-      const { key, doc } = await unlockVault(stored, master, userId);
+      const { key, doc, needsMigration } = await unlockVault(stored, master, userId);
+      const warning = kdfDowngraded(seenKdf(userId), stored.kdf.name) ? v.kdfDowngraded : null;
+      let current = stored;
+      if (needsMigration && stored.kdf_migration !== false) {
+        // Re-wrap the same vault key under Argon2id. The old wrapping stays on the
+        // server until the new one is verified (inside migrateVault) and saved with
+        // this version; if anything fails, the vault simply stays as it was.
+        setMigrating(true);
+        try {
+          const moved = await migrateVault(stored, master, userId);
+          const saved = await api.vault.save({ ...moved, expected_version: stored.version });
+          current = { ...stored, ...moved, version: saved.version };
+        } catch {
+          current = stored;
+        } finally {
+          setMigrating(false);
+        }
+      }
+      rememberKdf(userId, current.kdf.name);
       setMaster("");
-      onUnlocked(key, doc);
+      onUnlocked(key, doc, current, warning);
     } catch (failure) {
       setError(failure instanceof WrongMasterPassword ? v.wrongMaster : errorText(failure));
     } finally {
@@ -161,7 +210,7 @@ function UnlockVault({ stored, userId, notice, onUnlocked }: { stored: StoredVau
         </Field>
         <Button type="submit" pending={pending}>
           <Lock aria-hidden className="size-4" />
-          {pending ? v.unlocking : v.unlock}
+          {migrating ? v.strengthening : pending ? v.unlocking : v.unlock}
         </Button>
       </form>
     </Panel>
@@ -275,7 +324,7 @@ function ItemEditor({ item, isNew, onSave, onClose }: { item: VaultItem; isNew: 
 // --- Unlocked vault --------------------------------------------------------------
 
 /** Password sharing and emergency access — all encryption happens here in the browser. */
-export function SharingPanel({ doc, persist }: { doc: VaultDoc; persist: (doc: VaultDoc) => Promise<boolean> }) {
+export function SharingPanel({ doc, persist, userId }: { doc: VaultDoc; persist: (doc: VaultDoc) => Promise<boolean>; userId: string }) {
   const v = useVaultText();
   const notify = useToast();
   const [recipients, setRecipients] = useState<{ user_id: string; email: string; public_key: string }[]>([]);
@@ -321,18 +370,18 @@ export function SharingPanel({ doc, persist }: { doc: VaultDoc; persist: (doc: V
   const logins = doc.items.filter((i) => i.kind === "login");
 
   /** The recipient's key as the server gave it now, checked against the remembered one. */
-  const keyCheck = (userId: string) => {
-    const fingerprint = prints[userId] ?? "";
-    const status = pinStatus(doc.sharing?.pinned, userId, fingerprint);
-    return { fingerprint, status, blocked: !fingerprint || (status === "changed" && confirmed[userId] !== fingerprint) };
+  const keyCheck = (who: string) => {
+    const fingerprint = prints[who] ?? "";
+    const status = pinStatus(doc.sharing?.pinned, who, fingerprint);
+    return { fingerprint, status, blocked: !fingerprint || (status === "changed" && confirmed[who] !== fingerprint) };
   };
 
   /** Remember the key that was just used, inside the encrypted vault. */
-  const pin = async (userId: string) => {
+  const pin = async (who: string) => {
     const keys = await ensureKeys();
-    const fingerprint = prints[userId];
-    if (!fingerprint || doc.sharing?.pinned?.[userId] === fingerprint) return;
-    await persist({ ...doc, sharing: { ...keys, ...doc.sharing, pinned: { ...doc.sharing?.pinned, [userId]: fingerprint } } });
+    const fingerprint = prints[who];
+    if (!fingerprint || doc.sharing?.pinned?.[who] === fingerprint) return;
+    await persist({ ...doc, sharing: { ...keys, ...doc.sharing, pinned: { ...doc.sharing?.pinned, [who]: fingerprint } } });
   };
 
   const doShare = async () => {
@@ -340,7 +389,7 @@ export function SharingPanel({ doc, persist }: { doc: VaultDoc; persist: (doc: V
     const recipient = recipients.find((r) => r.user_id === shareTo);
     if (!item || !recipient || keyCheck(recipient.user_id).blocked) return;
     try {
-      const sealed = await sealTo(recipient.public_key, JSON.stringify({ ...item, id: undefined }));
+      const sealed = await sealTo(recipient.public_key, JSON.stringify({ ...item, id: undefined }), { purpose: "item", recipientId: recipient.user_id });
       await api.vault.createShare({ recipient_id: recipient.user_id, ciphertext: sealed.ciphertext, sender_ephemeral: sealed.ephemeral });
       await pin(recipient.user_id);
       notify("success", v.shareSent(recipient.email));
@@ -352,7 +401,8 @@ export function SharingPanel({ doc, persist }: { doc: VaultDoc; persist: (doc: V
   const acceptShare = async (share: (typeof shares)[number]) => {
     try {
       const keys = await ensureKeys();
-      const payload = JSON.parse(await openSealed(keys.privateKey, { ciphertext: share.ciphertext, ephemeral: share.sender_ephemeral })) as Partial<VaultItem>;
+      const opened = await openSealed(keys, { ciphertext: share.ciphertext, ephemeral: share.sender_ephemeral }, { purpose: "item", recipientId: userId });
+      const payload = JSON.parse(opened.plaintext) as Partial<VaultItem>;
       await persist({ ...doc, items: [...doc.items, newItem("login", { ...payload, title: `${payload.title ?? "Shared"} (${share.sender_email})` })] });
       await api.vault.removeShare(share.id);
       notify("success", v.shareAccepted);
@@ -372,7 +422,7 @@ export function SharingPanel({ doc, persist }: { doc: VaultDoc; persist: (doc: V
     if (!recipient || keyCheck(recipient.user_id).blocked) return;
     try {
       // Seal a snapshot of the current vault to the trusted contact.
-      const sealed = await sealTo(recipient.public_key, JSON.stringify({ format: 1, items: doc.items }));
+      const sealed = await sealTo(recipient.public_key, JSON.stringify({ format: 1, items: doc.items }), { purpose: "emergency", recipientId: recipient.user_id });
       await api.vault.grantEmergency({ grantee_id: recipient.user_id, wait_hours: emHours, wrapped_vault_key: sealed.ciphertext, sender_ephemeral: sealed.ephemeral });
       await pin(recipient.user_id);
       notify("success", v.emGranted(recipient.email));
@@ -386,7 +436,7 @@ export function SharingPanel({ doc, persist }: { doc: VaultDoc; persist: (doc: V
     try {
       const { wrapped_vault_key, sender_ephemeral } = await api.vault.emergencyKey(id);
       const keys = await ensureKeys();
-      const snapshot = JSON.parse(await openSealed(keys.privateKey, { ciphertext: wrapped_vault_key, ephemeral: sender_ephemeral })) as VaultDoc;
+      const snapshot = JSON.parse((await openSealed(keys, { ciphertext: wrapped_vault_key, ephemeral: sender_ephemeral }, { purpose: "emergency", recipientId: userId })).plaintext) as VaultDoc;
       // Hand the recovered logins to the trusted contact as a CSV download.
       const url = URL.createObjectURL(new Blob([exportCsv(snapshot.items)], { type: "text/csv" }));
       const a = document.createElement("a");
@@ -517,12 +567,14 @@ export function SharingPanel({ doc, persist }: { doc: VaultDoc; persist: (doc: V
 
 function OpenVault({
   doc,
+  userId,
   persist,
   onLock,
   onChangeMaster,
   onDeleted,
 }: {
   doc: VaultDoc;
+  userId: string;
   persist: (doc: VaultDoc) => Promise<boolean>;
   onLock: () => void;
   onChangeMaster: (master: string) => Promise<void>;
@@ -760,7 +812,7 @@ function OpenVault({
         )}
       </Panel>
 
-      <SharingPanel doc={doc} persist={persist} />
+      <SharingPanel doc={doc} persist={persist} userId={userId} />
 
       <details className="rounded-panel border border-line bg-surface">
         <summary className="cursor-pointer px-5 py-4 font-semibold text-ink">{v.manage}</summary>
@@ -936,6 +988,14 @@ export function PasswordVault() {
   return (
     <div className="space-y-6">
       <PageTitle title={v.title} description={v.description} />
+      <details className="rounded-panel border border-line bg-surface" data-testid="vault-trust-model">
+        <summary className="cursor-pointer px-5 py-3 text-sm font-semibold text-ink">{v.trustTitle}</summary>
+        <div className="space-y-2 border-t border-line px-5 py-4 text-sm text-ink-muted">
+          <p>{v.trustBody}</p>
+          <p>{v.trustServer}</p>
+          <p>{v.trustSelfHost}</p>
+        </div>
+      </details>
       {phase.name === "none" && userId && (
         <CreateVault
           userId={userId}
@@ -952,16 +1012,19 @@ export function PasswordVault() {
           stored={stored}
           userId={userId}
           notice={phase.notice}
-          onUnlocked={(unlocked, opened) => {
+          onUnlocked={(unlocked, opened, current, warning) => {
             key.current = unlocked;
+            setStored(current);
             setDoc(opened);
             setPhase({ name: "open" });
+            if (warning) notify("error", warning);
           }}
         />
       )}
       {phase.name === "open" && doc && (
         <OpenVault
           doc={doc}
+          userId={userId}
           persist={persist}
           onLock={() => lock()}
           onChangeMaster={changeMaster}

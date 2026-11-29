@@ -10,6 +10,8 @@
     "noEmit": true,
     "isolatedModules": true,
     "resolveJsonModule": true,
+    "baseUrl": ".",
+    "paths": { "libsodium-wrappers-sumo": ["node_modules/libsodium-wrappers-sumo"] },
     "skipLibCheck": true,
     "types": ["chrome", "vitest/globals"]
   },

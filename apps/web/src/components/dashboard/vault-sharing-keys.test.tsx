@@ -34,7 +34,7 @@ async function setup(pinned?: Record<string, string>) {
   const posted = server(theirs.publicKey);
   render(
     <ToastProvider>
-      <SharingPanel doc={doc} persist={persist} />
+      <SharingPanel doc={doc} persist={persist} userId="me" />
     </ToastProvider>,
   );
   await userEvent.click(screen.getByText("Sharing and emergency access"));

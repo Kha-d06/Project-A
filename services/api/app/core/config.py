@@ -105,6 +105,10 @@ class Settings(BaseSettings):
     # Render pages in an isolated headless browser during website analysis. Every
     # request the browser makes is fulfilled by the SSRF-protected fetcher.
     browser_rendering: bool = False
+    # Kill switch for moving existing PBKDF2 vaults to Argon2id at unlock
+    # (docs/vault-migration-spec.md §6). Off: no new migrations; vaults already
+    # moved keep working, and new vaults are still created with Argon2id.
+    vault_kdf_migration_enabled: bool = True
     browser_executable: str | None = None
     # Hashes of real sign-in pages for visual phishing detection (see analyzers/visual.py).
     brand_reference_file: Path | None = None

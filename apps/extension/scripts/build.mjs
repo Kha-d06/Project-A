@@ -31,6 +31,9 @@ const shared = {
     __TEST_BUILD__: JSON.stringify(testBuild),
   },
   logLevel: "warning",
+  // The shared vault code (apps/web/src/lib/vault.ts) imports libsodium; resolve it
+  // from this package, so the extension builds without the web app's node_modules.
+  nodePaths: [join(root, "node_modules")],
 };
 
 await build({

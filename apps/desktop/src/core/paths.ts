@@ -72,3 +72,23 @@ export async function findIpcGate(
 export function isPackagedRuntime(proc: NodeJS.Process & { resourcesPath?: string; defaultApp?: boolean } = process): boolean {
   return Boolean(proc.resourcesPath) && !proc.defaultApp && !/[\\/]node_modules[\\/]electron[\\/]/.test(proc.execPath);
 }
+
+/**
+ * The folder the Electron shell used before it shared the daemon's: Electron
+ * names it after package.json's "name", not the product name. Its contents are
+ * moved to dataDirFor() once, when the new folder doesn't exist yet.
+ */
+export function legacyElectronDataDir(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
+  const name = join("@sentinel", "desktop");
+  if (platform === "win32") return join(env.APPDATA ?? join(homedir(), "AppData", "Roaming"), name);
+  if (platform === "darwin") return join(homedir(), "Library", "Application Support", name);
+  return join(env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), name);
+}
+
+/** Moves the old Electron data folder to the shared one, if only the old one exists. Returns whether it moved. */
+export function adoptLegacyDataDir(from: string, to: string, fs: { existsSync: (p: string) => boolean; renameSync: (a: string, b: string) => void; mkdirSync: (p: string, o: { recursive: true }) => void }): boolean {
+  if (from === to || fs.existsSync(to) || !fs.existsSync(from)) return false;
+  fs.mkdirSync(dirname(to), { recursive: true });
+  fs.renameSync(from, to);
+  return true;
+}

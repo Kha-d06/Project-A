@@ -53,12 +53,12 @@ claim didn't hold up).
 - QA-12, partly: SRI (partial coverage, measured), a tighter CSP, and a trust-model notice on the vault page. The architectural limit stays.
 - QA-05 / QA-11, partly: qalaa-ipc-gate (peer credentials, owner-only pipe DACL), and requests that lower protection need a verified caller.
 - QR codes in the Thunderbird add-on and in PDF attachments (Thunderbird and desktop).
-- Reproducible Linux .deb.
+- Reproducible Linux .deb and AppImage, release builds included.
+- QA-29: the Electron shell and the daemon used different data folders.
 - QA-27: world-writable files in the Linux installers.
 - QA-26: Actions on the Node 24 majors.
 
 **Open, no external dependency** (next):
-- A reproducible AppImage (its own squashfs and blockmap).
 - Device timing for the Argon2id parameters.
 - The desktop `npm audit` gate (see QA-28).
 
@@ -412,6 +412,15 @@ Severity follows impact × exploitability for this product's users. "Confidence"
 - **Fix:** `apps/desktop/scripts/after-pack.cjs` sets directories and executables to 0755 and everything else to 0644 before any installer is built. The CI job `linux-packages` fails on any world-writable entry.
 - **Tests:** `test/after-pack.test.ts`, and the .deb listing checked: 0 world-writable entries.
 - **Existing installs** keep the old modes until they are upgraded.
+
+**QA-29 · The Electron shell and the daemon used different data folders: Medium (high) · Fixed**
+- **Found** while launching the packaged AppImage.
+  - The Electron shell's data folder came from package.json's `name` (`~/.config/@sentinel/desktop`).
+  - The headless daemon and the native app use `dataDirFor()` (`~/.config/Qalaa Desktop`).
+- **Impact:** with the Electron shell hosting the service, the native app read a different token file and was refused, and settings and quarantine records were split between two folders.
+- **Fix:** the shell sets its `userData` to `dataDirFor()`, and moves an existing old folder there once, if the shared one doesn't exist yet.
+- **Checked** in a packaged AppImage: the old folder was moved, and the token was written where the native client reads it.
+- **Tests:** `test/ipc-authorize.test.ts`.
 
 **QA-28 · Desktop `npm audit --audit-level=high` gate fails: Medium (high) · Open (waiting on the dependency age rule)**
 - **What:** GHSA-ghv9-86vm-4v8m (critical), command injection when cross-spawn 7.0.6 spawns batch files on Windows.

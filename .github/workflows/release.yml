@@ -88,9 +88,9 @@ jobs:
         with:
           package-manager-cache: false
           node-version: 22
-      - name: rpm tooling
+      - name: rpm and squashfs tooling
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y rpm
+        run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools
       - run: npm ci
       - run: npm test
       - run: npm run build
@@ -148,7 +148,14 @@ jobs:
                 export CSC_IDENTITY_AUTO_DISCOVERY=false
               fi
               ;;
-            *) export CSC_IDENTITY_AUTO_DISCOVERY=false ;;
+            *)
+              export CSC_IDENTITY_AUTO_DISCOVERY=false
+              # Reproducible .deb and AppImage (docs/reproducible-builds.md): the commit time,
+              # and mksquashfs with fixed timestamps in place of electron-builder's 4.3.
+              export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+              APPIMAGE_TOOLS_PATH="$(bash scripts/appimage-toolset.sh "$(node scripts/appimage-toolset-source.cjs)" "$RUNNER_TEMP/appimage-tools")"
+              export APPIMAGE_TOOLS_PATH
+              ;;
           esac
           npx electron-builder ${{ matrix.target }} --publish never "${extra[@]}"
           rm -f "$RUNNER_TEMP/AuthKey.p8"

@@ -227,3 +227,18 @@ describe.skipIf(process.platform === "win32" || !gateBinary)("through qalaa-ipc-
     expect(server.mode).toBe("gate");
   });
 });
+
+describe("the Electron shell and the daemon share one data folder", () => {
+  it("names the old Electron folder after the package, and moves it only when the shared one doesn't exist", async () => {
+    const { adoptLegacyDataDir, dataDirFor, legacyElectronDataDir } = await import("../src/core/paths");
+    const env = { XDG_CONFIG_HOME: "/home/u/.config" };
+    expect(legacyElectronDataDir("linux", env)).toBe("/home/u/.config/@sentinel/desktop");
+    expect(dataDirFor("linux", env)).toBe("/home/u/.config/Qalaa Desktop");
+    const moves: string[] = [];
+    const fs = (present: string[]) => ({ existsSync: (p: string) => present.includes(p), renameSync: (a: string, b: string) => void moves.push(`${a} -> ${b}`), mkdirSync: () => undefined });
+    expect(adoptLegacyDataDir("/old", "/new", fs(["/old"]))).toBe(true);
+    expect(adoptLegacyDataDir("/old", "/new", fs(["/old", "/new"]))).toBe(false);
+    expect(adoptLegacyDataDir("/old", "/new", fs([]))).toBe(false);
+    expect(moves).toEqual(["/old -> /new"]);
+  });
+});

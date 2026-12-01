@@ -8,7 +8,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, renameSync } from "node:fs";
 import { readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, join } from "node:path";
@@ -81,7 +81,7 @@ import { KeyboardService } from "./core/keyboard-service";
 import { ListenerService } from "./core/listener-service";
 import { SafeDnsService } from "./core/safe-dns-service";
 import { listKeyboards, pollMs } from "./engine/hid";
-import { findIpcGate, ipcPaths } from "./core/paths";
+import { adoptLegacyDataDir, dataDirFor, findIpcGate, ipcPaths, legacyElectronDataDir } from "./core/paths";
 import { type IpcServer, startIpcServer } from "./core/server";
 import { disableTerminal, enableTerminal, terminalStatus } from "./engine/shell-init";
 import { FolderWatcher } from "./engine/watcher";
@@ -90,7 +90,19 @@ const SIGNATURE_REFRESH_MS = 6 * 60 * 60 * 1000;
 const HISTORY_LIMIT = 300;
 
 // Tests and portable setups can point the app at a separate profile folder.
-if (process.env.SENTINEL_DESKTOP_PROFILE) app.setPath("userData", process.env.SENTINEL_DESKTOP_PROFILE);
+// Otherwise the shell uses exactly the folder the headless daemon and the native
+// app use (dataDirFor), so they share the IPC token, settings and quarantine.
+if (process.env.SENTINEL_DESKTOP_PROFILE) {
+  app.setPath("userData", process.env.SENTINEL_DESKTOP_PROFILE);
+} else {
+  const shared = dataDirFor(process.platform, process.env);
+  try {
+    adoptLegacyDataDir(legacyElectronDataDir(process.platform, process.env), shared, { existsSync, renameSync, mkdirSync });
+  } catch (error) {
+    console.error(`Couldn't move the old data folder: ${String(error)}`);
+  }
+  app.setPath("userData", shared);
+}
 
 const dataDir = () => app.getPath("userData");
 let settings: DesktopSettings;

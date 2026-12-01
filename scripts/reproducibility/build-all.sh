@@ -38,11 +38,12 @@ if [ "$what" = rust ] || [ "$what" = all ]; then
   rm -rf "$out/.target"
 fi
 
-# The .deb installer, with the gate bundled as in a release. electron-builder
-# takes the archive timestamps from SOURCE_DATE_EPOCH, and scripts/after-pack.cjs
-# fixes file modes and times. Not covered (docs/reproducible-builds.md): the
-# AppImage (its bundled mksquashfs 4.3 stamps the build time), .rpm, and the
-# Windows and macOS installers.
+# The .deb and AppImage installers, with the gate bundled as in a release.
+# electron-builder takes the archive timestamps from SOURCE_DATE_EPOCH, and
+# scripts/after-pack.cjs fixes file modes and times. For the AppImage,
+# scripts/appimage-toolset.sh swaps electron-builder's mksquashfs 4.3 for the
+# system's squashfs-tools (4.4 or later) with fixed times. Not covered
+# (docs/reproducible-builds.md): .rpm, and the Windows and macOS installers.
 if [ "$what" = linux-packages ]; then
   export CARGO_INCREMENTAL=0
   export RUSTFLAGS="--remap-path-prefix=$src=/qalaa --remap-path-prefix=$out=/out --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo -C link-arg=-Wl,--build-id=none"
@@ -50,10 +51,13 @@ if [ "$what" = linux-packages ]; then
   mkdir -p "$src/apps/desktop/native-bin" && cp "$out/.target/release/qalaa-ipc-gate" "$src/apps/desktop/native-bin/"
   rm -rf "$out/.target"
   unset ELECTRON_SKIP_BINARY_DOWNLOAD
-  (cd "$src/apps/desktop" && npm ci --no-audit --no-fund >/dev/null && NODE_ENV=production npm run build >/dev/null \
-    && npx electron-builder --linux deb --publish never -c.directories.output="$out/.pkg" >/dev/null)
+  (cd "$src/apps/desktop" && npm ci --no-audit --no-fund >/dev/null && NODE_ENV=production npm run build >/dev/null)
+  APPIMAGE_TOOLS_PATH="$(bash "$src/apps/desktop/scripts/appimage-toolset.sh" "$(cd "$src/apps/desktop" && node scripts/appimage-toolset-source.cjs)" "$out/.appimage-tools")"
+  export APPIMAGE_TOOLS_PATH
+  (cd "$src/apps/desktop" && npx electron-builder --linux deb AppImage --publish never -c.directories.output="$out/.pkg" >/dev/null)
   mkdir -p "$out/linux-packages"
-  cp "$out"/.pkg/*.deb "$out/linux-packages/"
+  cp "$out"/.pkg/*.deb "$out"/.pkg/*.AppImage "$out/linux-packages/"
+  rm -rf "$out/.appimage-tools"
   rm -rf "$out/.pkg"
 fi
 echo "Built $what from $src into $out (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH)"

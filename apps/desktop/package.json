@@ -129,7 +129,17 @@
       "hardenedRuntime": true
     },
     "executableName": "qalaa-desktop",
-    "artifactName": "Qalaa-Desktop-${version}-${arch}.${ext}"
+    "artifactName": "Qalaa-Desktop-${version}-${arch}.${ext}",
+    "extraResources": [
+      {
+        "from": "native-bin",
+        "to": "bin",
+        "filter": [
+          "qalaa-ipc-gate",
+          "qalaa-ipc-gate.exe"
+        ]
+      }
+    ]
   },
   "desktopName": "qalaa-desktop.desktop"
 }

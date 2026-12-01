@@ -40,7 +40,7 @@ import { findNativeScanner } from "./engine/native-scan";
 import { SafeDnsService } from "./core/safe-dns-service";
 import { SafePayService } from "./core/safepay-service";
 import type { HomeInput } from "./core/home";
-import { dataDirFor, ipcPaths } from "./core/paths";
+import { dataDirFor, findIpcGate, ipcPaths, isPackagedRuntime } from "./core/paths";
 import { startIpcServer } from "./core/server";
 import { findClam } from "./engine/clamav";
 import { systemClipboard } from "./engine/clipboard";
@@ -438,7 +438,15 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   const emit: Emit = (event, payload) => server?.broadcast(event, payload);
   const host = await createDaemonHost(dataDir, emit);
   const handlers = createHandlers(host, emit);
-  server = await startIpcServer(ipcPaths(process.platform, env, dataDir), handlers, { version: host.version });
+  // Packaged installs ship qalaa-ipc-gate and must use it; a development run without it
+  // listens with Node, where requests that lower protection are refused.
+  const gate = await findIpcGate(env);
+  server = await startIpcServer(ipcPaths(process.platform, env, dataDir), handlers, { version: host.version }, {
+    gate,
+    requireGate: env.QALAA_REQUIRE_IPC_GATE === "1" || isPackagedRuntime(),
+    onSecurityEvent: (e) => console.warn(`ipc: ${e.kind} ${JSON.stringify(e.detail)}`),
+  });
+  if (server.mode === "node") console.warn("ipc: qalaa-ipc-gate not found; callers are unverified and protection can't be lowered over IPC.");
   // New listening ports: checked every minute; the first check only records what's there.
   const checkListeners = () => void host.listeners.check().then((fresh) => (fresh.length ? handlers["home.get"]?.(undefined).then((m) => emit("home.changed", m)) : undefined)).catch(() => undefined);
   checkListeners();

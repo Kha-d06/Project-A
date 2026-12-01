@@ -1,7 +1,9 @@
 /** Where the background service listens, and where its token lives, per OS. */
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 
 export interface IpcPaths {
   /** Unix socket path, or a Windows named pipe name. */
@@ -46,4 +48,27 @@ export function ipcPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, data
   const base = env.XDG_RUNTIME_DIR ?? (platform === "darwin" ? dataDir : join(tmpdir(), `qalaa-${userInfo().uid}`));
   const socketDir = platform === "darwin" ? dataDir : join(base, "qalaa");
   return { endpoint: join(socketDir, "daemon.sock"), socketDir, tokenFile, endpointFile: null };
+}
+
+/**
+ * Where qalaa-ipc-gate is: an explicit QALAA_IPC_GATE, next to the running
+ * executable, or in the packaged app's resources. Never searched on PATH: a
+ * program planted there would receive every client's token.
+ */
+export async function findIpcGate(
+  env: NodeJS.ProcessEnv = process.env,
+  execPath: string = process.execPath,
+  resourcesPath: string | undefined = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => Promise<boolean> = (p) => access(p, constants.X_OK).then(() => true, () => false),
+): Promise<string | null> {
+  const exe = platform === "win32" ? "qalaa-ipc-gate.exe" : "qalaa-ipc-gate";
+  const candidates = [env.QALAA_IPC_GATE, join(dirname(execPath), exe), resourcesPath ? join(resourcesPath, "bin", exe) : undefined];
+  for (const candidate of candidates) if (candidate && isAbsolute(candidate) && (await exists(candidate))) return candidate;
+  return null;
+}
+
+/** True inside a packaged Qalaa app (Electron, not the development `electron .` run). */
+export function isPackagedRuntime(proc: NodeJS.Process & { resourcesPath?: string; defaultApp?: boolean } = process): boolean {
+  return Boolean(proc.resourcesPath) && !proc.defaultApp && !/[\\/]node_modules[\\/]electron[\\/]/.test(proc.execPath);
 }

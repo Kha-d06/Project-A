@@ -81,7 +81,7 @@ import { KeyboardService } from "./core/keyboard-service";
 import { ListenerService } from "./core/listener-service";
 import { SafeDnsService } from "./core/safe-dns-service";
 import { listKeyboards, pollMs } from "./engine/hid";
-import { ipcPaths } from "./core/paths";
+import { findIpcGate, ipcPaths } from "./core/paths";
 import { type IpcServer, startIpcServer } from "./core/server";
 import { disableTerminal, enableTerminal, terminalStatus } from "./engine/shell-init";
 import { FolderWatcher } from "./engine/watcher";
@@ -1375,7 +1375,11 @@ async function startCoreIpc() {
     openSafePayLink(link);
   }
   const handlers = createHandlers(electronHost, coreEmit);
-  coreIpc = await startIpcServer(ipcPaths(process.platform, process.env, dataDir()), handlers, { version: app.getVersion() });
+  coreIpc = await startIpcServer(ipcPaths(process.platform, process.env, dataDir()), handlers, { version: app.getVersion() }, {
+    gate: await findIpcGate(),
+    requireGate: app.isPackaged,
+    onSecurityEvent: (e) => console.warn(`ipc: ${e.kind} ${JSON.stringify(e.detail)}`),
+  });
   const check = () => void listenerService?.check().catch(() => undefined);
   check();
   setInterval(check, 60_000).unref();

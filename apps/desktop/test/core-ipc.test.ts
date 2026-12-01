@@ -163,7 +163,8 @@ describe.skipIf(process.platform === "win32")("daemon over a Unix socket", () =>
     expect(JSON.parse(await readFile(join(dataDir, "settings.json"), "utf8")).networkWatch).toBe(true);
     expect(client.events.at(-1)).toMatchObject({ event: "home.changed" });
 
-    expect((await client.call("settings.set", { serverUrl: "https://evil.example" })).error).toMatchObject({ code: "not_allowed" });
+    // No on/off value: treated as lowering protection, so an unverified (Node-listener) caller is refused first.
+    expect((await client.call("settings.set", { serverUrl: "https://evil.example" })).error).toMatchObject({ code: "caller_unverified" });
     expect((await client.call("vault.dump")).error).toMatchObject({ code: "unknown_method" });
     expect((await client.call("__proto__")).error).toMatchObject({ code: "bad_request" });
 

@@ -4623,6 +4623,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qalaa-ipc-gate"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "qalaa-scan"
 version = "0.1.0"
 dependencies = [

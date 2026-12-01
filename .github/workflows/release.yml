@@ -96,6 +96,14 @@ jobs:
       - run: npm run build
         env:
           NODE_ENV: production
+      - name: Build qalaa-ipc-gate (bundled; a packaged app refuses to start without it)
+        working-directory: apps/desktop-native
+        shell: bash
+        run: |
+          cargo build --release --locked -p qalaa-ipc-gate
+          mkdir -p ../desktop/native-bin
+          exe=""; [ "$RUNNER_OS" = "Windows" ] && exe=".exe"
+          cp "target/release/qalaa-ipc-gate$exe" ../desktop/native-bin/
       - name: Package
         shell: bash
         env:

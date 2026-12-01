@@ -21,10 +21,24 @@ apply, in this order.
 
   A difference, or a server it can't inspect, means it disconnects without sending a byte.
 
+**Native listener (`crates/qalaa-ipc-gate`, added after the above):**
+- **Who listens:** the service no longer listens on the pipe with Node. It starts `qalaa-ipc-gate`, which creates the pipe and relays each verified connection's lines over stdin/stdout.
+- **Owner-only DACL at creation:** the gate creates the pipe with the security descriptor `O:<user SID>D:P(A;;GA;;;<user SID>)`.
+  - Only the user can open it, read included. Everyone, other users and SYSTEM get nothing.
+  - `P` blocks inherited entries.
+  - There is no window where the pipe exists with a default DACL.
+- **First instance only:** `FILE_FLAG_FIRST_PIPE_INSTANCE` on the first instance. If any pipe of that name already exists, the gate exits and the service doesn't start. There is no fallback listener.
+- **Local clients only:** `PIPE_REJECT_REMOTE_CLIENTS` refuses network connections.
+- **Client identity:** `GetNamedPipeClientProcessId`, then the process token's user SID. It must equal the service's, checked before anything is read. A client that can't be inspected is refused, and the refusal is logged by the service.
+- **Packaged builds require the gate:** a missing gate stops the service with an error, rather than letting it listen with Node.
+- **Requests that lower protection need a gate-verified caller** (`src/core/authorize.ts`): restoring from quarantine, exclusions, trusting devices or listeners, resuming halted processes, VPN guard changes, and any switch turned off. They are refused before the handler runs.
+
 **Verification status:**
 - Compile- and clippy-checked for `x86_64-pc-windows-msvc`.
 - The name, file, limit and deadline logic is unit-tested on Linux (`test/ipc-hardening.test.ts`, `crates/qalaa-ipc/src/paths.rs`).
-- **Not yet run on Windows.** That is what this procedure is for.
+- The gate is run on a Windows CI runner (job `desktop-windows-gate`, `test/ipc-gate-windows.test.ts`) for three checks: relaying with a verified caller, the pipe's ACL as Windows reports it (owner and every entry are the current user), and refusal to start on an existing pipe name.
+- On Linux, CI runs the gate as root and connects as another uid, which is refused with nothing answered (`test/ipc-authorize.test.ts`).
+- **Not yet run with two Windows users.** That is what this procedure is for (V2, V6, V11, V12).
 
 **Not protected, by design:** another program running as the *same* user can read the endpoint and token files and drive the service (audit QA-11). Telling one process of a user from another needs code-signature checks, which come with code signing.
 
@@ -42,6 +56,8 @@ apply, in this order.
 | V8 | Hello deadline and flood limit | A connection that sends nothing is closed after about 5 seconds. With 8 such connections open, a 9th is refused, and the app still connects once they time out |
 | V9 | Concurrent clients | The native app and the Guardian pet are connected at once, both get events, and a scan started from one finishes |
 | V10 | Unexpected client termination | Killing the app in Task Manager during a scan leaves the service running; reopening the app reconnects |
+| V11 | **Owner-only DACL** | As `attacker`, opening the service's current pipe (`[System.IO.Pipes.NamedPipeClientStream]` with the name from the endpoint file, copied over by the admin) fails with access denied. It doesn't merely fail at hello. |
+| V12 | Sensitive requests | From the app, restoring a quarantined file works. From a PowerShell client that says hello with the token through the gate, it works too (same user, V4). With `qalaa-ipc-gate.exe` renamed away in a **development** run, the same request gets `caller_unverified`; in the **installed** app, the service refuses to start. |
 
 ## Setup (a disposable VM)
 
@@ -50,6 +66,7 @@ apply, in this order.
 3. Build or download, from this commit:
    - the desktop service (`apps/desktop`, `npm ci && npm run build`, then `node dist/daemon.js`);
    - the native app (`apps/desktop-native`, `cargo build --release -p qalaa-command`).
+   - the gate (`cargo build --release -p qalaa-ipc-gate`), then before starting the service set `$env:QALAA_IPC_GATE = "<full path>\qalaa-ipc-gate.exe"` and `$env:QALAA_REQUIRE_IPC_GATE = "1"` (as the installed app does), so a missing gate stops the test instead of falling back.
 4. Copy `tools/windows-pipe-test/squat.ps1` to `C:\test\` (readable by both accounts).
 5. Use only the test accounts' own data. The script logs byte counts, never the bytes, but treat the VM as disposable anyway.
 
@@ -118,5 +135,16 @@ No tokens or logs beyond these lines are needed.
 ## Remaining limits
 
 - **Same user:** another program running as the same user can do what the app does (V4, QA-11).
-- **Listing names:** another user can list pipe names and see the current one once the service has started. They can open it for reading under the default DACL, but they can't authenticate (no token), and the deadline and connection limits bound how many connections they can hold.
-- **A tighter DACL:** owner-only, with no read for Everyone, needs a native listener, because Node's `net` can't set one. It's worth doing if V8 shows the limits aren't enough.
+- **Listing names:** another user can list pipe names and see the current one once the service has started. With the gate's DACL, they can't open it.
+- **The DACL:** now owner-only through qalaa-ipc-gate (above). Verify with V11.
+- **Same-user programs** can still talk to the gate and pass every check, because the operating system can't tell them from the app (QA-11). Checking the client's code signature would narrow this; that needs code signing first (a manual dependency).
+
+### V11 and V12 steps
+
+9. **V11.** As `victim`, start the service with the gate. As the admin, copy the pipe name from `victim`'s `ipc-endpoint` to `C:\test\name.txt`. As `attacker`:
+   ```powershell
+   $name = (Get-Content C:\test\name.txt).Split('\')[-1]
+   $p = New-Object System.IO.Pipes.NamedPipeClientStream(".", $name, "InOut"); $p.Connect(2000)   # expect UnauthorizedAccessException
+   ```
+   Also as the admin: `[System.IO.Directory]::GetAccessControl("\\.\pipe\$name").Access` lists only `victim`.
+10. **V12.** As `victim`, follow V12 in the table. The service's console shows `ipc: unverified_caller` for each refused request, and `ipc: refused_peer` for V11's attempt if it got as far as connecting.

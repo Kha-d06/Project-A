@@ -49,7 +49,7 @@ claim didn't hold up).
 
 **Completed in the execution round (2026-12-01):**
 - QA-13: Argon2id (libsodium) for new vaults; PBKDF2 vaults moved at unlock, verified before a single versioned save. Kill switch, and no downgrade. Recovery kit not done.
-- QA-14: sharing format 2 (HKDF, bound to purpose and recipient). Sender signatures not done.
+- QA-14: sharing formats 2 and 3 (HKDF; bound to purpose, sender and recipient; sender authenticated with static-static ECDH).
 - QA-12, partly: SRI (partial coverage, measured), a tighter CSP, and a trust-model notice on the vault page. The architectural limit stays.
 - QA-05 / QA-11, partly: qalaa-ipc-gate (peer credentials, owner-only pipe DACL), and requests that lower protection need a verified caller.
 - QR codes in the Thunderbird add-on and in PDF attachments (Thunderbird and desktop).
@@ -60,7 +60,6 @@ claim didn't hold up).
 **Open, no external dependency** (next):
 - A reproducible AppImage (its own squashfs and blockmap).
 - The vault recovery kit.
-- Sender-signed shares.
 - Device timing for the Argon2id parameters.
 - The desktop `npm audit` gate (see QA-28).
 
@@ -288,7 +287,7 @@ Severity follows impact × exploitability for this product's users. "Confidence"
   - Tests: known-answer vectors (cross-checked against argon2-cffi), legacy opening, migration, interrupted migration, bounds, kill switch.
 - **Not done:** the recovery kit, device timing measurements, and the external review. **Release condition: no public vault launch before the review sign-off.**
 
-**QA-14 · Sharing seal uses the raw ECDH output as the AES key, with no context or sender authentication: Low (high) · Format 2 implemented, pending review; sender signatures open**
+**QA-14 · Sharing seal uses the raw ECDH output as the AES key, with no context or sender authentication: Low (high) · Formats 2 and 3 implemented, pending external review**
 - **Where:** `vault-sharing.ts`, `sharedAesKey`.
 - **Detail:**
   - The ECDH output is not fed through a KDF and is not bound to the sender, recipient or purpose.
@@ -302,7 +301,9 @@ Severity follows impact × exploitability for this product's users. "Confidence"
   - **Format 2:** a `QS\x02` header; HKDF-SHA256 over the ECDH bits, salted with both public keys, with `info` and AES-GCM associated data `qalaa-share:2:<purpose>:<recipient id>`.
   - **Format 1** is still opened, and reported as such.
   - **Tests:** binding to purpose and recipient, tampering, truncation, the wrong key, legacy shares.
-  - **Not done:** the sender's signature, so the server can still forge a share's sender. Pending the same external review.
+  - **Format 3 (later the same day):** sender authentication. The key also mixes in ECDH(sender static, recipient static), so a share opens only against the sender's real key, checked against the remembered fingerprint before it is accepted. This was chosen over a separate ECDSA signing key so that the fingerprints people already compare stay the only thing to check.
+    - **Tests:** a forged sender, a downgrade to format 2, binding of the sender id, the accept flow with a matching, changed or wrong key, and older formats with a notice.
+  - Pending the same external review. Shares from before format 3 stay unverified.
 
 **QA-15 · Windows endpoint visibility is thin: Medium (high) · Accepted (positioning decided)**
 - **Present:**

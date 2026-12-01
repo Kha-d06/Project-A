@@ -1,25 +1,27 @@
 /**
  * Client-side crypto for sharing vault entries and emergency access.
  *
- * Each user has an ECDH P-256 key pair. The private key is wrapped by the vault
- * key and kept inside the encrypted vault; the public key is published to the
- * server. To share, the sender derives a shared secret from an ephemeral key
- * pair and the recipient's public key (ECDH), then encrypts with AES-256-GCM.
- * The server only ever relays the ciphertext and the ephemeral public key.
- * The byte format is versioned; see docs/vault-crypto.md ("Shared entries").
- * Format 2 derives the AES key with HKDF-SHA256 and binds the purpose and
- * recipient; format 1 shares are still opened, never created.
+ * Each user has an ECDH P-256 key pair. The private key lives inside the
+ * encrypted vault; the public key is published to the server. The server only
+ * ever relays ciphertext and public keys. The byte format is versioned; see
+ * docs/vault-crypto.md §3 ("Shared-entry format").
  *
- * Not provided: proof of who sent a share. The sender is what the server says;
- * the payload is not signed.
+ * - Format 3 (written): the key mixes ECDH(ephemeral, recipient) with
+ *   ECDH(sender's static key, recipient), through HKDF-SHA256, bound to the
+ *   purpose, sender and recipient. Only someone holding the sender's private
+ *   key (or the recipient's) can make a share that opens, so the recipient
+ *   learns who sent it, provided the sender's public key is the right one.
+ * - Format 2 (opened only): ephemeral ECDH + HKDF, bound to purpose and
+ *   recipient; the sender is not authenticated.
+ * - Format 1 (opened only): raw ECDH output as the AES key, no context.
  *
- * The server also hands out the recipients' public keys, so a compromised server
- * could hand out its own instead. Two defences, both on this device:
+ * The server also hands out everyone's public keys, so a compromised server
+ * could substitute its own. Defences, on this device:
  * - a fingerprint of each key (SHA-256 of the key, 128 bits shown as 8 groups),
- *   which the two people can compare in person or by phone;
- * - the fingerprint is remembered (inside the encrypted vault) the first time
- *   you share with someone, and a different key later is a warning that has to
- *   be confirmed before anything is sealed to it.
+ *   which two people can compare in person or by phone;
+ * - the fingerprint is remembered inside the encrypted vault the first time you
+ *   share with someone or accept from them; a different key later has to be
+ *   confirmed before anything is sealed to it or accepted from it.
  */
 import { fromBase64, toBase64 } from "./vault";
 
@@ -32,7 +34,7 @@ export interface SharingKeyPair {
 
 /** Generate a fresh sharing key pair (exported as base64 for storage/transport). */
 export async function generateSharingKeys(): Promise<SharingKeyPair> {
-  const pair = await crypto.subtle.generateKey(ECDH, true, ["deriveKey"]);
+  const pair = await crypto.subtle.generateKey(ECDH, true, ["deriveKey", "deriveBits"]);
   const publicKey = toBase64(new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey)));
   const privateKey = toBase64(new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey)));
   return { publicKey, privateKey };
@@ -46,116 +48,155 @@ async function importPrivate(base64: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("pkcs8", fromBase64(base64), ECDH, false, ["deriveKey", "deriveBits"]);
 }
 
-/** Format 1 (legacy, opened only): the raw ECDH secret used directly as the AES key, no context. */
-async function legacyAesKey(privateKey: CryptoKey, publicKey: CryptoKey): Promise<CryptoKey> {
-  return crypto.subtle.deriveKey({ name: "ECDH", public: publicKey }, privateKey, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
-}
-
 /**
- * What a sealed payload is for. It is bound into the key derivation and the
- * AES-GCM additional data, so a share of one login can't be presented as an
- * emergency-access snapshot, or redirected to a different recipient.
+ * What a sealed payload is for, and between whom. Bound into the key
+ * derivation and the AES-GCM additional data, so a share of one login can't be
+ * presented as an emergency-access snapshot, redirected to someone else, or
+ * attributed to a different sender.
  */
 export type SharePurpose = "item" | "emergency";
 export interface ShareContext {
   purpose: SharePurpose;
   /** The recipient's account id; the recipient checks it against their own. */
   recipientId: string;
+  /** The sender's account id (format 3). */
+  senderId?: string;
 }
 
-/** Format 2 header: "QS" and the version byte. */
-const V2_MAGIC = [0x51, 0x53, 0x02] as const;
+const MAGIC = [0x51, 0x53] as const; // "QS"
 const IV_BYTES = 12;
+const TAG_BYTES = 16;
 const enc = new TextEncoder();
 
-function contextLabel(ctx: ShareContext): string {
-  if (ctx.purpose !== "item" && ctx.purpose !== "emergency") throw new Error("unknown share purpose");
-  if (!ctx.recipientId || ctx.recipientId.includes(":")) throw new Error("invalid recipient id");
-  return `qalaa-share:2:${ctx.purpose}:${ctx.recipientId}`;
+function validId(id: string | undefined, what: string): string {
+  if (!id || id.includes(":") || id.length > 128) throw new Error(`invalid ${what} id`);
+  return id;
 }
 
-/**
- * Format 2 key: HKDF-SHA256 over the ECDH secret, salted with both public
- * keys (ephemeral first), with the purpose and recipient as the info string.
- */
-async function v2AesKey(privateKey: CryptoKey, publicKey: CryptoKey, ephemeralSpki: Uint8Array, recipientSpki: Uint8Array, label: string, usage: KeyUsage): Promise<CryptoKey> {
-  const secret = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: publicKey }, privateKey, 256));
-  const ikm = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
-  secret.fill(0);
-  const salt = new Uint8Array(ephemeralSpki.length + recipientSpki.length);
-  salt.set(ephemeralSpki);
-  salt.set(recipientSpki, ephemeralSpki.length);
-  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt, info: enc.encode(label) }, ikm, { name: "AES-GCM", length: 256 }, false, [usage]);
+function label(format: 2 | 3, ctx: ShareContext): string {
+  if (ctx.purpose !== "item" && ctx.purpose !== "emergency") throw new Error("unknown share purpose");
+  const recipient = validId(ctx.recipientId, "recipient");
+  if (format === 2) return `qalaa-share:2:${ctx.purpose}:${recipient}`;
+  return `qalaa-share:3:${ctx.purpose}:${validId(ctx.senderId, "sender")}:${recipient}`;
+}
+
+const concat = (...parts: Uint8Array[]) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+};
+
+async function bits(privateKey: CryptoKey, publicKey: CryptoKey): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: publicKey }, privateKey, 256));
+}
+
+/** HKDF-SHA256 over the concatenated ECDH secrets, salted with the public keys in a fixed order. */
+async function aesKey(secrets: Uint8Array[], publicKeys: Uint8Array[], info: string, usage: KeyUsage): Promise<CryptoKey> {
+  const ikm = concat(...secrets);
+  const base = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveKey"]);
+  ikm.fill(0);
+  for (const s of secrets) s.fill(0);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: concat(...publicKeys), info: enc.encode(info) }, base, { name: "AES-GCM", length: 256 }, false, [usage]);
 }
 
 export interface SealedShare {
-  /** Format 2: base64("QS" 0x02 ‖ iv(12) ‖ AES-GCM ciphertext+tag). Format 1: base64(iv(12) ‖ ciphertext+tag). */
+  /** base64("QS" ‖ version ‖ iv(12) ‖ AES-GCM ciphertext+tag); format 1 has no header. */
   ciphertext: string;
   ephemeral: string; // base64 SPKI of the sender's ephemeral public key
 }
 
-/** Encrypt a payload to a recipient's public key (always format 2). */
-export async function sealTo(recipientPublicKey: string, payload: string, ctx: ShareContext): Promise<SealedShare> {
-  const label = contextLabel(ctx);
+/**
+ * Encrypt a payload to a recipient (format 3). `sender` is the sender's own
+ * sharing key pair; `ctx.senderId` their account id.
+ */
+export async function sealTo(recipientPublicKey: string, payload: string, ctx: ShareContext, sender: SharingKeyPair): Promise<SealedShare> {
+  const info = label(3, ctx);
   const recipientSpki = fromBase64(recipientPublicKey);
+  const recipient = await importPublic(recipientPublicKey);
   const ephemeral = await crypto.subtle.generateKey(ECDH, true, ["deriveBits"]);
   const ephemeralSpki = new Uint8Array(await crypto.subtle.exportKey("spki", ephemeral.publicKey));
-  const aes = await v2AesKey(ephemeral.privateKey, await importPublic(recipientPublicKey), ephemeralSpki, recipientSpki, label, "encrypt");
+  const key = await aesKey(
+    [await bits(ephemeral.privateKey, recipient), await bits(await importPrivate(sender.privateKey), recipient)],
+    [ephemeralSpki, fromBase64(sender.publicKey), recipientSpki],
+    info,
+    "encrypt",
+  );
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(label) }, aes, enc.encode(payload)));
-  const combined = new Uint8Array(V2_MAGIC.length + IV_BYTES + sealed.length);
-  combined.set(V2_MAGIC);
-  combined.set(iv, V2_MAGIC.length);
-  combined.set(sealed, V2_MAGIC.length + IV_BYTES);
-  return { ciphertext: toBase64(combined), ephemeral: toBase64(ephemeralSpki) };
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(info) }, key, enc.encode(payload)));
+  return { ciphertext: toBase64(concat(Uint8Array.from([...MAGIC, 3]), iv, sealed)), ephemeral: toBase64(ephemeralSpki) };
 }
 
 export interface OpenedShare {
   plaintext: string;
-  /** 1 = legacy share made before format 2: not bound to a purpose or recipient. */
-  format: 1 | 2;
+  /** 3 = sender authenticated; 2 = bound to purpose and recipient only; 1 = legacy, no binding. */
+  format: 1 | 2 | 3;
+  /** True only for format 3: it was made with the private key matching `senderPublicKey`. */
+  senderVerified: boolean;
+}
+
+async function decrypt(key: CryptoKey, bytes: Uint8Array, offset: number, info: string | null): Promise<string> {
+  const params: AesGcmParams = { name: "AES-GCM", iv: bytes.slice(offset, offset + IV_BYTES) };
+  if (info !== null) params.additionalData = enc.encode(info);
+  return new TextDecoder().decode(await crypto.subtle.decrypt(params, key, bytes.slice(offset + IV_BYTES)));
 }
 
 /**
- * Decrypt a sealed share with my private key and public key. Format 2 is
- * tried when the header is present; a format-1 share (no header) is still
- * opened so shares made before the upgrade keep working, and is reported as
- * such. Throws if neither opens it.
+ * Decrypt a sealed share. Format 3 needs the sender's public key (from the
+ * server, checked by the caller against the fingerprint remembered for them)
+ * and `ctx.senderId`; it fails rather than open without them. Formats 1 and 2
+ * still open, reported as such, so shares made before the upgrade keep working.
+ * Throws if the share doesn't open.
  */
-export async function openSealed(myKeys: SharingKeyPair, sealed: SealedShare, ctx: ShareContext): Promise<OpenedShare> {
-  const label = contextLabel(ctx);
+export async function openSealed(myKeys: SharingKeyPair, sealed: SealedShare, ctx: ShareContext, senderPublicKey?: string | null): Promise<OpenedShare> {
   const bytes = fromBase64(sealed.ciphertext);
-  const priv = await importPrivate(myKeys.privateKey);
+  const mine = await importPrivate(myKeys.privateKey);
   const ephemeralSpki = fromBase64(sealed.ephemeral);
-  const pub = await importPublic(sealed.ephemeral);
-  const minimum = IV_BYTES + 16;
-  if (bytes.length >= V2_MAGIC.length + minimum && V2_MAGIC.every((b, i) => bytes[i] === b)) {
+  const ephemeral = await importPublic(sealed.ephemeral);
+  const headed = bytes.length >= 3 + IV_BYTES + TAG_BYTES && bytes[0] === MAGIC[0] && bytes[1] === MAGIC[1];
+  if (headed && bytes[2] === 3) {
+    if (!senderPublicKey) throw new Error("The sender's sharing key isn't available, so this share can't be checked.");
+    const info = label(3, ctx);
     try {
-      const aes = await v2AesKey(priv, pub, ephemeralSpki, fromBase64(myKeys.publicKey), label, "decrypt");
-      const iv = bytes.slice(V2_MAGIC.length, V2_MAGIC.length + IV_BYTES);
-      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: enc.encode(label) }, aes, bytes.slice(V2_MAGIC.length + IV_BYTES));
-      return { plaintext: new TextDecoder().decode(plain), format: 2 };
+      const key = await aesKey([await bits(mine, ephemeral), await bits(mine, await importPublic(senderPublicKey))], [ephemeralSpki, fromBase64(senderPublicKey), fromBase64(myKeys.publicKey)], info, "decrypt");
+      return { plaintext: await decrypt(key, bytes, 3, info), format: 3, senderVerified: true };
     } catch {
-      // A format-1 ciphertext whose random IV happens to start with the header
-      // (1 in 2^24): fall through and try it as format 1.
+      // Not from that sender, tampered, or a format-1 IV that starts with the header (1 in 2^24).
     }
   }
-  if (bytes.length < minimum) throw new Error("sealed share is too short");
-  const aes = await legacyAesKey(priv, pub);
-  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, IV_BYTES) }, aes, bytes.slice(IV_BYTES));
-  return { plaintext: new TextDecoder().decode(plain), format: 1 };
+  if (headed && bytes[2] === 2) {
+    const info = label(2, ctx);
+    try {
+      const key = await aesKey([await bits(mine, ephemeral)], [ephemeralSpki, fromBase64(myKeys.publicKey)], info, "decrypt");
+      return { plaintext: await decrypt(key, bytes, 3, info), format: 2, senderVerified: false };
+    } catch {
+      // As above.
+    }
+  }
+  if (bytes.length < IV_BYTES + TAG_BYTES) throw new Error("sealed share is too short");
+  const legacy = await crypto.subtle.deriveKey({ name: "ECDH", public: ephemeral }, mine, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  return { plaintext: await decrypt(legacy, bytes, 0, null), format: 1, senderVerified: false };
 }
 
-/** Format 1 sealing, kept only so tests can prove old shares still open. Never used to send. */
-export async function sealLegacyForTests(recipientPublicKey: string, payload: string): Promise<SealedShare> {
-  const ephemeral = await crypto.subtle.generateKey(ECDH, true, ["deriveKey"]);
-  const aes = await crypto.subtle.deriveKey({ name: "ECDH", public: await importPublic(recipientPublicKey) }, ephemeral.privateKey, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+/** Older formats, kept only so tests can prove old shares still open. Never used to send. */
+export async function sealOlderFormatForTests(format: 1 | 2, recipientPublicKey: string, payload: string, ctx: ShareContext): Promise<SealedShare> {
+  const recipientSpki = fromBase64(recipientPublicKey);
+  const recipient = await importPublic(recipientPublicKey);
+  const ephemeral = await crypto.subtle.generateKey(ECDH, true, ["deriveBits", "deriveKey"]);
+  const ephemeralSpki = new Uint8Array(await crypto.subtle.exportKey("spki", ephemeral.publicKey));
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aes, enc.encode(payload)));
-  const combined = new Uint8Array(IV_BYTES + sealed.length);
-  combined.set(iv);
-  combined.set(sealed, IV_BYTES);
-  return { ciphertext: toBase64(combined), ephemeral: toBase64(new Uint8Array(await crypto.subtle.exportKey("spki", ephemeral.publicKey))) };
+  if (format === 1) {
+    const key = await crypto.subtle.deriveKey({ name: "ECDH", public: recipient }, ephemeral.privateKey, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(payload)));
+    return { ciphertext: toBase64(concat(iv, sealed)), ephemeral: toBase64(ephemeralSpki) };
+  }
+  const info = label(2, ctx);
+  const key = await aesKey([await bits(ephemeral.privateKey, recipient)], [ephemeralSpki, recipientSpki], info, "encrypt");
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(info) }, key, enc.encode(payload)));
+  return { ciphertext: toBase64(concat(Uint8Array.from([...MAGIC, 2]), iv, sealed)), ephemeral: toBase64(ephemeralSpki) };
 }
 
 /** "1a2b 3c4d …": the first 128 bits of SHA-256 over the public key, for comparing by eye. */

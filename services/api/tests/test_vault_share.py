@@ -35,13 +35,12 @@ def make_family(db: Session, *emails: str) -> None:
     db.commit()
 
 
-def key(client, headers=None) -> None:
+def key(client, headers=None) -> str:
+    public_key = b64("pub-" + str(uuid.uuid4()))
     assert (
-        client.put(
-            f"{API}/vault/sharing-key", json={"public_key": b64("pub-" + str(uuid.uuid4()))}
-        ).status_code
-        == 200
+        client.put(f"{API}/vault/sharing-key", json={"public_key": public_key}).status_code == 200
     )
+    return public_key
 
 
 def test_sharing_is_limited_to_family(db: Session) -> None:
@@ -88,7 +87,7 @@ def test_share_delivery_and_removal(db: Session) -> None:
     alice, _ = account(db, "d-a@example.com")
     bob, _ = account(db, "d-b@example.com")
     make_family(db, "d-a@example.com", "d-b@example.com")
-    key(alice)
+    alice_key = key(alice)
     key(bob)
     bob_id = str(user_id(db, "d-b@example.com"))
 
@@ -99,6 +98,9 @@ def test_share_delivery_and_removal(db: Session) -> None:
     shares = bob.get(f"{API}/vault/shares").json()
     assert len(shares) == 1
     assert shares[0]["sender_email"] == "d-a@example.com"
+    # The sender's id and current sharing key come with it, for the format-3 check.
+    assert shares[0]["sender_id"] == str(user_id(db, "d-a@example.com"))
+    assert shares[0]["sender_public_key"] == alice_key
     assert shares[0]["ciphertext"] == b64("login")
     # Alice sees nothing in her own inbox.
     assert alice.get(f"{API}/vault/shares").json() == []
@@ -111,7 +113,7 @@ def test_emergency_access_waits_then_unlocks(db: Session) -> None:
     owner, _ = account(db, "em-o@example.com")
     trusted, _ = account(db, "em-t@example.com")
     make_family(db, "em-o@example.com", "em-t@example.com")
-    key(owner)
+    owner_key = key(owner)
     key(trusted)
     trusted_id = str(user_id(db, "em-t@example.com"))
 
@@ -145,6 +147,8 @@ def test_emergency_access_waits_then_unlocks(db: Session) -> None:
     key_response = trusted.get(f"{API}/vault/emergency/{contact_id}/key")
     assert key_response.status_code == 200
     assert key_response.json()["wrapped_vault_key"] == b64("vault-key")
+    assert key_response.json()["grantor_id"] == str(user_id(db, "em-o@example.com"))
+    assert key_response.json()["grantor_public_key"] == owner_key
 
 
 def test_emergency_grantor_can_deny(db: Session) -> None:

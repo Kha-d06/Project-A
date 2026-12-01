@@ -142,6 +142,10 @@ class ShareIn(BaseModel):
 class ShareOut(BaseModel):
     id: uuid.UUID
     sender_email: str
+    # Who sent it and their current sharing key, so the recipient can check a
+    # format-3 share against the fingerprint they remember for that person.
+    sender_id: uuid.UUID
+    sender_public_key: str | None
     ciphertext: str
     sender_ephemeral: str
     created_at: object
@@ -170,19 +174,22 @@ def create_share(body: ShareIn, request: Request, db: Db, user: SessionUser) -> 
 def list_shares(db: Db, user: SessionUser) -> list[ShareOut]:
     """Logins shared with me, waiting to be accepted into my vault."""
     rows = db.execute(
-        select(VaultShare, User)
+        select(VaultShare, User, SharingKey.public_key)
         .join(User, User.id == VaultShare.sender_id)
+        .outerjoin(SharingKey, SharingKey.user_id == VaultShare.sender_id)
         .where(VaultShare.recipient_id == user.id)
     ).all()
     return [
         ShareOut(
             id=s.id,
             sender_email=u.email,
+            sender_id=u.id,
+            sender_public_key=key,
             ciphertext=s.ciphertext,
             sender_ephemeral=s.sender_ephemeral,
             created_at=s.created_at,
         )
-        for s, u in rows
+        for s, u, key in rows
     ]
 
 
@@ -340,7 +347,7 @@ def deny_emergency(
 
 
 @router.get("/emergency/{contact_id}/key")
-def fetch_emergency_key(contact_id: uuid.UUID, db: Db, user: SessionUser) -> dict[str, str]:
+def fetch_emergency_key(contact_id: uuid.UUID, db: Db, user: SessionUser) -> dict[str, str | None]:
     """Once the waiting period has elapsed with no denial, the grantee gets the
     grantor's vault key (still encrypted to the grantee's own key)."""
     contact = _get_as_grantee(db, contact_id, user)
@@ -354,9 +361,12 @@ def fetch_emergency_key(contact_id: uuid.UUID, db: Db, user: SessionUser) -> dic
             "The waiting period has not finished yet.",
             details={"unlocks_at": unlocks_at.isoformat()},
         )
+    grantor_key = db.get(SharingKey, contact.grantor_id)
     return {
         "wrapped_vault_key": contact.wrapped_vault_key,
         "sender_ephemeral": contact.sender_ephemeral,
+        "grantor_id": str(contact.grantor_id),
+        "grantor_public_key": grantor_key.public_key if grantor_key else None,
     }
 
 

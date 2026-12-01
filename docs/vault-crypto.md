@@ -1,7 +1,7 @@
 # Vault cryptography
 
 > **Release condition: pending external cryptographic review.** Argon2id key
-> derivation, the PBKDF2 → Argon2id migration and shared-entry format 2 are
+> derivation, the PBKDF2 → Argon2id migration and shared-entry formats 2 and 3 are
 > implemented and tested (sections 1, 3 and 5). None of it has been reviewed by
 > an independent cryptographer. Passing tests show the code does what this
 > document says; they are not cryptographic approval. Public launch of the
@@ -63,28 +63,39 @@ Keeping TOTP secrets in the vault puts both factors behind the master password. 
 
 Both fields stay base64 on the wire, so the server's validation and storage are unchanged.
 
-**Format 2** (written by all current clients; `lib/vault-sharing.ts`):
+**Format 3** (written by all current clients; `lib/vault-sharing.ts`):
 
 ```
-ctx     = "qalaa-share:2:" ‖ purpose ‖ ":" ‖ recipient account id     purpose ∈ {item, emergency}
-Z       = ECDH-P256(ephemeral private, recipient public)               32 bytes (deriveBits)
-K       = HKDF-SHA256(IKM = Z, salt = SPKI(ephemeral) ‖ SPKI(recipient), info = ctx) → AES-256-GCM key
-payload = 0x51 0x53 0x02 ("QS", version 2) ‖ IV (12 random bytes) ‖ AES-GCM(K, IV, plaintext, AAD = ctx)
+ctx     = "qalaa-share:3:" ‖ purpose ‖ ":" ‖ sender id ‖ ":" ‖ recipient id    purpose ∈ {item, emergency}
+Z_e     = ECDH-P256(ephemeral private, recipient public)                         32 bytes
+Z_s     = ECDH-P256(sender static private, recipient public)                     32 bytes
+K       = HKDF-SHA256(IKM = Z_e ‖ Z_s, salt = SPKI(ephemeral) ‖ SPKI(sender) ‖ SPKI(recipient), info = ctx) → AES-256-GCM key
+payload = 0x51 0x53 0x03 ("QS", version 3) ‖ IV (12 random bytes) ‖ AES-GCM(K, IV, plaintext, AAD = ctx)
 ```
 
-- **Purpose binding:** a share of one login can't be replayed as an emergency-access snapshot, or the reverse.
-- **Recipient binding:** the recipient checks against their own account id, so a share can't be redirected to someone else, even someone holding the same key.
-- **Key binding:** both public keys are in the HKDF salt, so the derived key commits to the exact key pair used.
-- **Refused:** unknown purposes, an empty recipient id or one containing ":", payloads too short to hold the header, IV and tag, and any authentication failure.
+The recipient computes `Z_e` from their private key and the ephemeral key, and `Z_s` from their private key and the **sender's static public key**.
+- **Sender authentication:** `Z_s` can only be computed by holders of the sender's or the recipient's private key. A share that opens against the sender's public key was therefore made by the sender (or by the recipient themselves, which proves nothing to anyone else and needs nothing here).
+  - There is no signature, so a share isn't proof to third parties (deniable), and the payload can't be shown to anyone as signed by the sender.
+  - Like any static-static scheme, a stolen recipient key lets the thief forge shares *to that recipient* (key-compromise impersonation). That recipient's vault is already lost in that case.
+- **Which key is the sender's:** the server returns the sender's id and current sharing key with each share (`sender_id`, `sender_public_key`; `grantor_id`, `grantor_public_key` for emergency access). The client accepts a format-3 share only if that key's fingerprint is the one it knows for the sender (from the group list), and it isn't a changed key the person hasn't confirmed. It then remembers the fingerprint, the same pin as for sending. **This is trust on first use:** a server that substitutes a sender's key before the first exchange goes undetected unless the two people compare fingerprints.
+- **Binding:** the purpose, sender and recipient are in both the HKDF `info` and the AES-GCM associated data, and all three public keys are in the salt. A share can't be replayed for another purpose, redirected, or attributed to another sender.
+- **Refused:**
+  - unknown purposes, and empty ids or ids containing ":";
+  - a format-3 share when the sender's key isn't available (it is never opened unverified);
+  - any authentication failure;
+  - format-3 bytes relabelled as format 2 (tested).
+- **Key rotation:** a sender who later replaces their sharing key makes pending format-3 shares from them unopenable. They are re-sent.
 
-**Format 1** (legacy; opened, never written): `IV (12) ‖ AES-GCM(ECDH output used directly as the key, no AAD)`.
-- It has no header. A payload is tried as format 2 only if it starts with `QS 0x02`; otherwise, or if format 2 fails, as format 1. A format-1 IV starts with those bytes 1 time in 2^24, and the fallback still opens it.
-- `openSealed` reports which format opened, so the interface can treat old shares differently later.
-- Pending shares and emergency grants made before format 2 therefore keep working. A grantor who wants format 2 protection for an existing emergency grant re-grants it.
+**Format 2** (opened only, never written): as format 3 but with `Z_e` alone, the salt `SPKI(ephemeral) ‖ SPKI(recipient)`, and `ctx = "qalaa-share:2:" ‖ purpose ‖ ":" ‖ recipient id`. It is bound to purpose and recipient, but **the sender is not authenticated**.
 
-**Still not provided** (audit QA-14):
-- **Sender authenticity:** shares aren't signed by the sender, so the server could forge a share that appears to come from someone. The sender shown is what the server says.
-- **First-share key substitution:** see "Key verification" above.
+**Format 1** (legacy; opened only): `IV (12) ‖ AES-GCM(ECDH output used directly as the key, no AAD)`. It has no header.
+
+**How a payload is tried:**
+1. If it starts with `QS 0x03` and the sender's key is given, as format 3.
+2. If it starts with `QS 0x02`, as format 2.
+3. Otherwise, or if those fail, as format 1. A format-1 IV starts with a header 1 time in 2^24, and the fallback still opens it.
+
+`openSealed` reports the format and `senderVerified`. The interface adds an older-format share with a notice that the sender isn't verified, and doesn't pin anything for it. Grantors re-grant existing emergency access to move it to format 3.
 
 ## 4. Threats
 
@@ -93,7 +104,8 @@ payload = 0x51 0x53 0x02 ("QS", version 2) ‖ IV (12 random bytes) ‖ AES-GCM(
 | Database or backup stolen | Yes. Offline guessing costs one Argon2id evaluation (64 MiB, 3 passes) per guess, or 600,000 PBKDF2 rounds for a vault not yet migrated. A weak master password is still guessable. Backups taken before a vault migrated keep the PBKDF2 wrapping. |
 | Server downgrades the KDF | Refused by the server once a vault is Argon2id (`vault_kdf_downgrade`). A device that saw the vault on Argon2id warns if it is later served PBKDF2. Parameters below the bounds are refused on both sides. |
 | Server operator reads vaults | Not with the stored data. |
-| Server substitutes a sharing key | Detected after first share (pinned fingerprint); undetected at first share unless fingerprints are compared. |
+| Server substitutes a sharing key | Detected after the first exchange in either direction (pinned fingerprint); undetected at the first one unless fingerprints are compared. |
+| Server forges a share "from" someone | Format 3: refused unless made with the sender's private key, as named by the remembered fingerprint. Older formats: possible; they open with a "sender not verified" notice. |
 | **Server serves malicious vault JavaScript** | **No.** The web vault runs the code the server sends. Script integrity hashes and the CSP don't change this (§6). Use the extension or the native app for vault work; they ship separately. Audit QA-12. |
 | XSS on the dashboard | Limited by a nonce-based `strict-dynamic` CSP; any XSS on the vault page would still be serious. |
 | Malware on the unlocked device | No. It can read memory and keystrokes. |

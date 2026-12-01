@@ -1,13 +1,14 @@
 "use client";
 
-import { CheckCircle2, CircleAlert, X } from "lucide-react";
+import { CheckCircle2, CircleAlert, Info, X } from "lucide-react";
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 
 interface Toast {
   id: number;
-  tone: "success" | "error";
+  /** "info": done, with something the person should know (not a failure). */
+  tone: "success" | "error" | "info";
   message: string;
 }
 
@@ -38,7 +39,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col items-center gap-2 sm:inset-x-auto sm:end-6 sm:items-end"
       >
         {toasts.map((toast) => {
-          const Icon = toast.tone === "success" ? CheckCircle2 : CircleAlert;
+          const Icon = toast.tone === "success" ? CheckCircle2 : toast.tone === "info" ? Info : CircleAlert;
           return (
             <div
               key={toast.id}
@@ -49,7 +50,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 aria-hidden
                 className={cn(
                   "mt-0.5 size-4 shrink-0",
-                  toast.tone === "success" ? "text-accent" : "text-danger",
+                  toast.tone === "success" ? "text-accent" : toast.tone === "info" ? "text-ink-muted" : "text-danger",
                 )}
               />
               <p className="flex-1 text-ink">{toast.message}</p>

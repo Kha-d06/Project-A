@@ -389,7 +389,7 @@ export function SharingPanel({ doc, persist, userId }: { doc: VaultDoc; persist:
     const recipient = recipients.find((r) => r.user_id === shareTo);
     if (!item || !recipient || keyCheck(recipient.user_id).blocked) return;
     try {
-      const sealed = await sealTo(recipient.public_key, JSON.stringify({ ...item, id: undefined }), { purpose: "item", recipientId: recipient.user_id });
+      const sealed = await sealTo(recipient.public_key, JSON.stringify({ ...item, id: undefined }), { purpose: "item", recipientId: recipient.user_id, senderId: userId }, await ensureKeys());
       await api.vault.createShare({ recipient_id: recipient.user_id, ciphertext: sealed.ciphertext, sender_ephemeral: sealed.ephemeral });
       await pin(recipient.user_id);
       notify("success", v.shareSent(recipient.email));
@@ -398,14 +398,32 @@ export function SharingPanel({ doc, persist, userId }: { doc: VaultDoc; persist:
     }
   };
 
+  /**
+   * Who sent a share, as far as this device can tell. A format-3 share proves
+   * it was made with the private key matching `senderKey`; that key must also
+   * be the one this panel knows for the sender (same fingerprint), and not a
+   * changed key the person hasn't confirmed.
+   */
+  const senderCheck = async (senderId: string, senderKey: string | null) => {
+    const check = keyCheck(senderId);
+    const shown = senderKey ? await keyFingerprint(senderKey) : "";
+    return { ok: Boolean(senderKey) && shown === check.fingerprint && !check.blocked, fingerprint: shown };
+  };
+
   const acceptShare = async (share: (typeof shares)[number]) => {
     try {
       const keys = await ensureKeys();
-      const opened = await openSealed(keys, { ciphertext: share.ciphertext, ephemeral: share.sender_ephemeral }, { purpose: "item", recipientId: userId });
+      const sender = await senderCheck(share.sender_id, share.sender_public_key);
+      const opened = await openSealed(keys, { ciphertext: share.ciphertext, ephemeral: share.sender_ephemeral }, { purpose: "item", recipientId: userId, senderId: share.sender_id }, share.sender_public_key);
+      if (opened.format === 3 && !sender.ok) {
+        notify("error", v.shareSenderKeyProblem(share.sender_email));
+        return;
+      }
       const payload = JSON.parse(opened.plaintext) as Partial<VaultItem>;
       await persist({ ...doc, items: [...doc.items, newItem("login", { ...payload, title: `${payload.title ?? "Shared"} (${share.sender_email})` })] });
+      if (opened.format === 3) await pin(share.sender_id);
       await api.vault.removeShare(share.id);
-      notify("success", v.shareAccepted);
+      notify(opened.senderVerified ? "success" : "info", opened.senderVerified ? v.shareAccepted : v.shareAcceptedUnverified(share.sender_email));
       void refresh();
     } catch (error) {
       notify("error", errorText(error));
@@ -422,7 +440,7 @@ export function SharingPanel({ doc, persist, userId }: { doc: VaultDoc; persist:
     if (!recipient || keyCheck(recipient.user_id).blocked) return;
     try {
       // Seal a snapshot of the current vault to the trusted contact.
-      const sealed = await sealTo(recipient.public_key, JSON.stringify({ format: 1, items: doc.items }), { purpose: "emergency", recipientId: recipient.user_id });
+      const sealed = await sealTo(recipient.public_key, JSON.stringify({ format: 1, items: doc.items }), { purpose: "emergency", recipientId: recipient.user_id, senderId: userId }, await ensureKeys());
       await api.vault.grantEmergency({ grantee_id: recipient.user_id, wait_hours: emHours, wrapped_vault_key: sealed.ciphertext, sender_ephemeral: sealed.ephemeral });
       await pin(recipient.user_id);
       notify("success", v.emGranted(recipient.email));
@@ -434,9 +452,14 @@ export function SharingPanel({ doc, persist, userId }: { doc: VaultDoc; persist:
 
   const unlockEmergency = async (id: string) => {
     try {
-      const { wrapped_vault_key, sender_ephemeral } = await api.vault.emergencyKey(id);
+      const { wrapped_vault_key, sender_ephemeral, grantor_id, grantor_public_key } = await api.vault.emergencyKey(id);
       const keys = await ensureKeys();
-      const snapshot = JSON.parse((await openSealed(keys, { ciphertext: wrapped_vault_key, ephemeral: sender_ephemeral }, { purpose: "emergency", recipientId: userId })).plaintext) as VaultDoc;
+      const opened = await openSealed(keys, { ciphertext: wrapped_vault_key, ephemeral: sender_ephemeral }, { purpose: "emergency", recipientId: userId, senderId: grantor_id }, grantor_public_key);
+      if (opened.format === 3 && !(await senderCheck(grantor_id, grantor_public_key)).ok) {
+        notify("error", v.emGrantorKeyProblem);
+        return;
+      }
+      const snapshot = JSON.parse(opened.plaintext) as VaultDoc;
       // Hand the recovered logins to the trusted contact as a CSV download.
       const url = URL.createObjectURL(new Blob([exportCsv(snapshot.items)], { type: "text/csv" }));
       const a = document.createElement("a");
@@ -488,7 +511,10 @@ export function SharingPanel({ doc, persist, userId }: { doc: VaultDoc; persist:
             <ul className="space-y-2">
               {shares.map((s) => (
                 <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line px-3 py-2 text-sm">
-                  <span>{v.sharedBy(s.sender_email)}</span>
+                  <span className="space-y-1">
+                    <span className="block">{v.sharedBy(s.sender_email)}</span>
+                    {keyNote(s.sender_id)}
+                  </span>
                   <span className="flex gap-2">
                     <Button size="sm" onClick={() => acceptShare(s)}>{v.accept}</Button>
                     <Button size="sm" variant="secondary" onClick={() => declineShare(s.id)}>{v.decline}</Button>

@@ -3,7 +3,7 @@
 **Status: implemented, pending external cryptographic review (§10).** The
 project owner approved implementation before review. §§3–5.3, the kill switch
 (§6) and the downgrade warning (§7) are in the code; the recovery kit (§5.4) and
-the device measurements (§8) are not done. **No public launch of the vault until
+the device measurements (§8) are not done. The recovery kit (§5.4) was added afterwards, on 2026-12-01. **No public launch of the vault until
 the §10 sign-off.** Implementation and passing tests are not cryptographic
 approval. Current behaviour is specified in [vault-crypto.md](vault-crypto.md).
 
@@ -13,7 +13,7 @@ approval. Current behaviour is specified in [vault-crypto.md](vault-crypto.md).
 | 5.1 | Unlock both formats | Done |
 | 5.2 | Migrate at unlock, verified before save, `expected_version` | Done; tests in `vault.test.ts` and `vault-migration.test.tsx` |
 | 5.3 | Change of master password → Argon2id | Done |
-| 5.4 | Recovery kit | **Not done** |
+| 5.4 | Recovery kit | Done: `vault.ts` (`createRecovery`, `recoverWithKit`), `recovery-kit.ts`, the `recovery` column (Alembic 0024). **One deviation:** the kit is saved only after the person types its last group back, rather than saved first and then confirmed, so the stored kit is always one that was seen. |
 | 6 | Kill switch `VAULT_KDF_MIGRATION_ENABLED` | Done, default on. Releases A and B collapsed: no client has been released (vault-crypto.md §5). |
 | 7 | Server refuses downgrade; client warns on a downgrade it has seen | Done |
 | 8 | Known-answer vectors, round trips, interrupted save, bounds | Done. RFC 9106 vectors don't apply (they use secret and associated data, which `crypto_pwhash` doesn't expose); vectors were cross-checked against the reference implementation via argon2-cffi instead. Failure injection for out-of-memory and device timing: **not done**. |

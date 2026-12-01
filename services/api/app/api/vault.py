@@ -11,6 +11,7 @@ master password cannot be recovered.
 import base64
 import binascii
 import re
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request
@@ -79,8 +80,44 @@ class Argon2idKdf(BaseModel):
 Kdf = Annotated[Pbkdf2Kdf | Argon2idKdf, Field(discriminator="name")]
 
 
+class RecoveryIn(BaseModel):
+    """The vault key wrapped under a recovery kit. The server can't open it."""
+
+    model_config = {"extra": "forbid"}
+    wrapped_key: str = Field(max_length=200)
+    kit_id: str = Field(max_length=20)
+    created_at: datetime
+
+    @field_validator("wrapped_key")
+    @classmethod
+    def wrapped_key_size(cls, value: str) -> str:
+        if _decoded_length(value) != 60:
+            raise ValueError("recovery.wrapped_key has the wrong size")
+        return value
+
+    @field_validator("kit_id")
+    @classmethod
+    def kit_id_size(cls, value: str) -> str:
+        if _decoded_length(value) != 8:
+            raise ValueError("recovery.kit_id has the wrong size")
+        return value
+
+
+def _recovery_json(recovery: "RecoveryIn | None") -> dict[str, Any] | None:
+    if recovery is None:
+        return None
+    return {
+        "wrapped_key": recovery.wrapped_key,
+        "kit_id": recovery.kit_id,
+        "created_at": recovery.created_at.isoformat(),
+    }
+
+
 class VaultIn(BaseModel):
     kdf: Kdf
+    # Left out: the stored kit stays as it is (ordinary saves, older clients).
+    # null: the kit is removed (new master password, or the person removed it).
+    recovery: RecoveryIn | None = None
     wrapped_key: str = Field(max_length=200)
     data: str = Field(max_length=MAX_DATA_CHARS)
     # The version this save is based on; null when creating the vault.
@@ -104,6 +141,7 @@ class VaultIn(BaseModel):
 
 class VaultOut(BaseModel):
     kdf: dict[str, Any]
+    recovery: dict[str, Any] | None = None
     wrapped_key: str
     data: str
     version: int
@@ -134,6 +172,7 @@ def get_vault(db: Db, user: SessionUser) -> VaultOut:
         version=vault.version,
         updated_at=vault.updated_at,
         kdf_migration=get_settings().vault_kdf_migration_enabled,
+        recovery=vault.recovery,
     )
 
 
@@ -151,6 +190,7 @@ def save_vault(body: VaultIn, request: Request, db: Db, user: SessionUser) -> Va
             wrapped_key=body.wrapped_key,
             data=body.data,
             version=1,
+            recovery=_recovery_json(body.recovery),
         )
         db.add(vault)
         record_event(db, request, user, "vault_created")
@@ -187,6 +227,19 @@ def save_vault(body: VaultIn, request: Request, db: Db, user: SessionUser) -> Va
         vault.kdf = body.kdf.model_dump()
         vault.wrapped_key = body.wrapped_key
         vault.data = body.data
+        if "recovery" in body.model_fields_set:
+            if (body.recovery is None) != (vault.recovery is None) or (
+                body.recovery is not None and _recovery_json(body.recovery) != vault.recovery
+            ):
+                record_event(
+                    db,
+                    request,
+                    user,
+                    "vault_recovery_kit_removed"
+                    if body.recovery is None
+                    else "vault_recovery_kit_created",
+                )
+            vault.recovery = _recovery_json(body.recovery)
         vault.version += 1
         vault.updated_at = utcnow()
     try:

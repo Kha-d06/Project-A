@@ -17,6 +17,8 @@ it behaves identically.
 master password ──NFC──► Argon2id (libsodium crypto_pwhash, 64 MiB, 3 passes, 1 lane, 16-byte random salt) ──► KEK (AES-256-GCM, wrap/unwrap only)
           (legacy vaults: PBKDF2-SHA256, 600,000 iterations, until migrated)                                     │ wraps
 random 256-bit vault key (AES-256-GCM, non-extractable once unwrapped) ◄──────────────────────────────────────────┘
+        ▲ also wrapped by (optional)
+recovery key RK (32 random bytes, printed kit) ──HKDF-SHA256("qalaa-vault-recovery:1")──► KEKᵣ
         │ encrypts
 vault document (JSON, padded to a multiple of 1 KiB)
 ```
@@ -109,7 +111,8 @@ The recipient computes `Z_e` from their private key and the ephemeral key, and `
 | **Server serves malicious vault JavaScript** | **No.** The web vault runs the code the server sends. Script integrity hashes and the CSP don't change this (§6). Use the extension or the native app for vault work; they ship separately. Audit QA-12. |
 | XSS on the dashboard | Limited by a nonce-based `strict-dynamic` CSP; any XSS on the vault page would still be serious. |
 | Malware on the unlocked device | No. It can read memory and keystrokes. |
-| Forgotten master password | Not recoverable today. See §5. |
+| Forgotten master password | Recoverable only with the recovery kit, if one was made (§5). Without the kit, the vault is lost. |
+| Recovery kit stolen | Equivalent to the master password: it opens the vault. The interface says so and asks for it to be stored offline. The stored wrapping alone is useless (256-bit key). |
 | Rollback (server serves an older vault) | Not prevented. The `version` counter stops lost updates between devices, but isn't authenticated. |
 
 ## 5. Argon2id migration (implemented; pending external review)
@@ -129,7 +132,18 @@ tests and sign-off) is [vault-migration-spec.md](vault-migration-spec.md).
 - **Kill switch:** the server setting `VAULT_KDF_MIGRATION_ENABLED` (default on) is reported to clients as `kdf_migration`. Off: clients don't try, and the server refuses a PBKDF2 → Argon2id save (`vault_migration_disabled`). Vaults already moved keep working, and new vaults are still Argon2id.
 - **Never back:** once a vault is Argon2id, the server refuses to store it under PBKDF2 again.
 - **Rollout:** the specification's two-release split (read first, write later) assumed released clients that couldn't read Argon2id. No Qalaa client has been released (no tags or published extension builds), so web and extension gain reading and writing in the same commit. A pre-change build meeting a moved vault fails with an explicit "Unknown key-derivation method", not as a wrong password, so nothing is silently broken. If a client is released before this lands, use the kill switch to restore the split.
-- **Not done:** the recovery kit (§5 of the specification) isn't implemented. A forgotten master password still loses the vault.
+- **Recovery kit** (opt-in; [specification §5.4](vault-migration-spec.md)):
+  - **Key:** RK is 32 random bytes. KEKᵣ = HKDF-SHA256(RK, salt = empty, info = `qalaa-vault-recovery:1`).
+  - **Wrapping:** the vault key wrapped under KEKᵣ with associated data `sentinel-vault:1:<uid>:recovery`, stored as `recovery {wrapped_key, kit_id, created_at}`. `kit_id` is the first 8 bytes of SHA-256(RK).
+  - **Text:** `QALAA-RK1-` followed by 52 Crockford base32 characters and a 4-character checksum (the low 20 bits of CRC-32).
+    - Every single-character typo and every swap of neighbouring characters is caught. For the key part this was checked exhaustively over all error patterns (CRC is linear, so the result doesn't depend on the key); for the checksum part, over 40 keys.
+  - **Making one:** asks for the master password again (the working vault key is non-extractable). The new wrapping is checked by decrypting the vault before it is offered. The kit is shown once, as text, a QR code and a download, and saved only after the person types its last group back.
+  - **Recovering:**
+    1. The checksum is checked before anything is decrypted.
+    2. The vault is opened with the kit.
+    3. A new master password sets a **new vault key** (Argon2id), and the same save removes the kit. The used kit stops working, and the person is asked to make another.
+  - **Changing the master password** also removes the kit (new vault key). An omitted `recovery` field on save keeps it, so ordinary saves can't drop it.
+  - **The server** stores only the wrapping. It can't open the vault, and it can't reset a vault.
 - **Not measured:** unlock time on the three reference devices (specification §8). The 64 MiB / 3-pass default is the planned value; it must be measured before launch.
 
 ## 6. Web vault trust model

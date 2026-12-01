@@ -147,3 +147,39 @@ def test_the_migration_kill_switch_stops_new_moves_only(
     other, _ = account(db, "vault-switch-new@example.com")
     fresh = {**legacy, "kdf": {**ARGON2ID, "salt": b64(16)}}
     assert other.put(f"{API}/vault", json=fresh).status_code == 200
+
+
+def recovery(kit_bytes: int = 8) -> dict[str, str]:
+    return {
+        "wrapped_key": b64(60),
+        "kit_id": b64(kit_bytes),
+        "created_at": "2026-12-01T10:00:00+00:00",
+    }
+
+
+def test_recovery_kit_is_kept_unless_the_save_names_it(db: Session) -> None:
+    owner, _ = account(db, "vault-kit@example.com")
+    assert owner.put(f"{API}/vault", json=body(None)).status_code == 200
+    assert owner.get(f"{API}/vault").json()["recovery"] is None
+    kit = recovery()
+    assert owner.put(f"{API}/vault", json={**body(1), "recovery": kit}).status_code == 200
+    assert owner.get(f"{API}/vault").json()["recovery"]["kit_id"] == kit["kit_id"]
+    # An ordinary save (an older client, the extension) leaves the kit alone.
+    assert owner.put(f"{API}/vault", json=body(2)).status_code == 200
+    assert owner.get(f"{API}/vault").json()["recovery"]["wrapped_key"] == kit["wrapped_key"]
+    # An explicit null removes it (new master password, or removed by the person).
+    assert owner.put(f"{API}/vault", json={**body(3), "recovery": None}).status_code == 200
+    assert owner.get(f"{API}/vault").json()["recovery"] is None
+
+
+def test_recovery_kit_shape_is_checked(db: Session) -> None:
+    owner, _ = account(db, "vault-kit-bad@example.com")
+    assert owner.put(f"{API}/vault", json=body(None)).status_code == 200
+    for bad in (
+        {**recovery(), "wrapped_key": b64(59)},
+        recovery(kit_bytes=7),
+        {**recovery(), "created_at": "yesterday"},
+        {**recovery(), "plaintext_key": "oops"},
+    ):
+        assert owner.put(f"{API}/vault", json={**body(1), "recovery": bad}).status_code == 422, bad
+    assert owner.get(f"{API}/vault").json()["recovery"] is None

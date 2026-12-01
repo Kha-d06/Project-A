@@ -87,6 +87,16 @@ export interface StoredVault {
   version: number;
   /** Whether the server currently accepts moving this vault to Argon2id (kill switch). Absent on older servers. */
   kdf_migration?: boolean;
+  /** The vault key wrapped under a recovery kit (optional; see createRecovery). */
+  recovery?: StoredRecovery | null;
+}
+
+export interface StoredRecovery {
+  /** base64(iv 12 ‖ AES-GCM(KEKᵣ, raw vault key)), associated data "sentinel-vault:1:<uid>:recovery". */
+  wrapped_key: string;
+  /** base64 of the first 8 bytes of SHA-256(recovery key): tells kits apart without revealing them. */
+  kit_id: string;
+  created_at: string;
 }
 
 export class WrongMasterPassword extends Error {
@@ -115,7 +125,7 @@ function random(size: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(size));
 }
 
-function aad(userId: string, purpose: "key" | "data"): Uint8Array<ArrayBuffer> {
+function aad(userId: string, purpose: "key" | "data" | "recovery"): Uint8Array<ArrayBuffer> {
   return encoder.encode(`sentinel-vault:1:${userId}:${purpose}`);
 }
 
@@ -219,18 +229,18 @@ async function newVaultKey(master: string, userId: string, kdf: KdfParams) {
   return { key, kdf, wrapped_key: toBase64(wrappedKey) };
 }
 
-async function wrapWith(kek: CryptoKey, vaultKey: CryptoKey, userId: string): Promise<Uint8Array<ArrayBuffer>> {
+async function wrapWith(kek: CryptoKey, vaultKey: CryptoKey, userId: string, role: "key" | "recovery" = "key"): Promise<Uint8Array<ArrayBuffer>> {
   const iv = random(12);
-  const wrapped = await crypto.subtle.wrapKey("raw", vaultKey, kek, { name: "AES-GCM", iv, additionalData: aad(userId, "key") });
+  const wrapped = await crypto.subtle.wrapKey("raw", vaultKey, kek, { name: "AES-GCM", iv, additionalData: aad(userId, role) });
   return concat(iv, new Uint8Array(wrapped));
 }
 
-function unwrap(kek: CryptoKey, wrappedKey: Uint8Array<ArrayBuffer>, userId: string, extractable = false): Promise<CryptoKey> {
+function unwrap(kek: CryptoKey, wrappedKey: Uint8Array<ArrayBuffer>, userId: string, extractable = false, role: "key" | "recovery" = "key"): Promise<CryptoKey> {
   return crypto.subtle.unwrapKey(
     "raw",
     wrappedKey.slice(12),
     kek,
-    { name: "AES-GCM", iv: wrappedKey.slice(0, 12), additionalData: aad(userId, "key") },
+    { name: "AES-GCM", iv: wrappedKey.slice(0, 12), additionalData: aad(userId, role) },
     { name: "AES-GCM", length: 256 },
     extractable,
     ["encrypt", "decrypt"],
@@ -311,4 +321,69 @@ export function newItem(kind: VaultItemKind, fields: Partial<VaultItem> = {}, no
     passwordChanged: iso,
     ...fields,
   };
+}
+
+// --- Recovery kit (docs/vault-migration-spec.md §5.4) ------------------------------
+
+const RECOVERY_INFO = "qalaa-vault-recovery:1";
+
+/** KEKᵣ = HKDF-SHA256(recovery key, salt = empty, info = "qalaa-vault-recovery:1"). */
+async function recoveryKek(recoveryKey: Uint8Array): Promise<CryptoKey> {
+  if (recoveryKey.length !== 32) throw new Error("A recovery key is 32 bytes.");
+  const base = await crypto.subtle.importKey("raw", Uint8Array.from(recoveryKey), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: encoder.encode(RECOVERY_INFO) }, base, { name: "AES-GCM", length: 256 }, false, ["wrapKey", "unwrapKey"]);
+}
+
+export async function recoveryKitId(recoveryKey: Uint8Array): Promise<string> {
+  return toBase64(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(recoveryKey))).slice(0, 8));
+}
+
+/**
+ * A new recovery key and the vault key wrapped under it. The master password is
+ * asked again: the working vault key is non-extractable, so it can't be wrapped
+ * without opening the vault afresh. Before returning, the new wrapping is
+ * unwrapped from the recovery key and used to decrypt the stored contents.
+ */
+export async function createRecovery(stored: Pick<StoredVault, "kdf" | "wrapped_key" | "data">, master: string, userId: string, now = new Date()) {
+  let vaultKey: CryptoKey;
+  try {
+    vaultKey = await unwrap(await keyEncryptionKey(master, stored.kdf), fromBase64(stored.wrapped_key), userId, true);
+  } catch {
+    throw new WrongMasterPassword();
+  }
+  const recoveryKey = random(32);
+  const kek = await recoveryKek(recoveryKey);
+  const wrapped = await wrapWith(kek, vaultKey, userId, "recovery");
+  await decryptDoc(await unwrap(kek, wrapped, userId, false, "recovery"), stored.data, userId);
+  const recovery: StoredRecovery = { wrapped_key: toBase64(wrapped), kit_id: await recoveryKitId(recoveryKey), created_at: now.toISOString() };
+  return { recoveryKey, recovery };
+}
+
+export class WrongRecoveryKit extends Error {
+  constructor() {
+    super("That recovery kit doesn't open this vault.");
+  }
+}
+
+/**
+ * Opens the vault with a recovery key instead of the master password, and
+ * returns its contents. The caller then sets a new master password with
+ * changeMasterPassword (a new vault key, so this kit's wrapping stops working)
+ * and saves with `recovery: null`, offering a new kit.
+ */
+export async function recoverWithKit(stored: Pick<StoredVault, "data" | "recovery">, recoveryKey: Uint8Array, userId: string): Promise<VaultDoc> {
+  if (!stored.recovery) throw new WrongRecoveryKit();
+  if ((await recoveryKitId(recoveryKey)) !== stored.recovery.kit_id) throw new WrongRecoveryKit();
+  let key: CryptoKey;
+  try {
+    key = await unwrap(await recoveryKek(recoveryKey), fromBase64(stored.recovery.wrapped_key), userId, false, "recovery");
+  } catch {
+    throw new WrongRecoveryKit();
+  }
+  try {
+    return await decryptDoc(key, stored.data, userId);
+  } catch {
+    // A kit for an earlier vault key (the master password was changed since).
+    throw new WrongRecoveryKit();
+  }
 }

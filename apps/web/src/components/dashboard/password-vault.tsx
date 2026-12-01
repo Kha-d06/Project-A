@@ -23,8 +23,11 @@ import {
   type VaultDoc,
   type VaultItem,
   WrongMasterPassword,
+  WrongRecoveryKit,
   changeMasterPassword,
+  createRecovery,
   createVault,
+  recoverWithKit,
   decryptDoc,
   encryptDoc,
   newItem,
@@ -33,6 +36,8 @@ import {
   unlockVault,
 } from "@/lib/vault";
 import { exportCsv, healthReport, importCsv, strengthLevel } from "@/lib/vault-tools";
+import { formatRecoveryKit, lastGroup, parseRecoveryKit } from "@/lib/recovery-kit";
+import { QrCode } from "@/components/dashboard/vpn";
 
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 const CLIPBOARD_CLEAR_MS = 30 * 1000;
@@ -162,6 +167,7 @@ export function UnlockVault({
   onUnlocked: (key: CryptoKey, doc: VaultDoc, stored: StoredVault, warning: string | null) => void;
 }) {
   const v = useVaultText();
+  const [recovering, setRecovering] = useState(false);
   const [master, setMaster] = useState("");
   const [pending, setPending] = useState(false);
   const [migrating, setMigrating] = useState(false);
@@ -200,6 +206,10 @@ export function UnlockVault({
     }
   };
 
+  if (recovering && stored.recovery) {
+    return <RecoverWithKit stored={stored} userId={userId} onCancel={() => setRecovering(false)} onRecovered={(k, d, s) => onUnlocked(k, d, s, null)} />;
+  }
+
   return (
     <Panel>
       <PanelHeader title={v.lockedTitle} />
@@ -212,7 +222,200 @@ export function UnlockVault({
           <Lock aria-hidden className="size-4" />
           {migrating ? v.strengthening : pending ? v.unlocking : v.unlock}
         </Button>
+        {stored.recovery && (
+          <button type="button" className="block text-sm text-accent underline" onClick={() => setRecovering(true)}>
+            {v.recoveryForgot}
+          </button>
+        )}
       </form>
+    </Panel>
+  );
+}
+
+/**
+ * Opening the vault with the recovery kit: the kit is checked (format and
+ * checksum) before anything is decrypted, the vault is opened with it, and a
+ * new master password is set straight away. That gives the vault a new key,
+ * so this kit stops working; the person is asked to make a new one.
+ */
+function RecoverWithKit({
+  stored,
+  userId,
+  onCancel,
+  onRecovered,
+}: {
+  stored: StoredVault;
+  userId: string;
+  onCancel: () => void;
+  onRecovered: (key: CryptoKey, doc: VaultDoc, stored: StoredVault) => void;
+}) {
+  const v = useVaultText();
+  const notify = useToast();
+  const [kit, setKit] = useState("");
+  const [master, setMaster] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    const parsed = parseRecoveryKit(kit);
+    if ("problem" in parsed) return setError(parsed.problem === "checksum" ? v.recoveryBadChecksum : v.recoveryBadFormat);
+    if (master.length < MIN_MASTER_LENGTH) return setError(v.tooShort);
+    if (strengthLevel(master) === "weak") return setError(v.tooWeak);
+    if (master !== confirm) return setError(v.mismatch);
+    setPending(true);
+    try {
+      const doc = await recoverWithKit(stored, parsed.key, userId);
+      const fresh = await changeMasterPassword(master, userId, doc);
+      // A new vault key: the old kit's wrapping is useless, so it is removed in the same save.
+      const saved = await api.vault.save({ ...fresh.stored, recovery: null, expected_version: stored.version });
+      setKit("");
+      setMaster("");
+      setConfirm("");
+      notify("success", v.recoveryRecovered);
+      onRecovered(fresh.key, doc, { ...fresh.stored, recovery: null, version: saved.version });
+    } catch (failure) {
+      setError(failure instanceof WrongRecoveryKit ? v.recoveryWrongKit : errorText(failure));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <Panel>
+      <PanelHeader title={v.recoveryUseTitle} />
+      <form onSubmit={submit} className="max-w-md space-y-4 p-5">
+        <p className="text-sm text-ink-muted">{v.recoveryUseIntro}</p>
+        <Field label={v.recoveryKitLabel} error={error ?? undefined}>
+          {(props) => <Textarea {...props} dir="ltr" rows={3} autoComplete="off" spellCheck={false} className="font-mono" value={kit} onChange={(e) => setKit(e.target.value)} required />}
+        </Field>
+        <Field label={v.recoveryNewMaster} hint={v.masterHint}>
+          {(props) => <Input {...props} type="password" autoComplete="new-password" value={master} onChange={(e) => setMaster(e.target.value)} required />}
+        </Field>
+        <Field label={v.confirm}>
+          {(props) => <Input {...props} type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required />}
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" pending={pending}>{v.recoveryRecover}</Button>
+          <Button type="button" variant="secondary" onClick={onCancel}>{v.cancel}</Button>
+        </div>
+      </form>
+    </Panel>
+  );
+}
+
+/**
+ * Making a recovery kit (opt-in). The master password is asked again, the kit
+ * is shown once (text, QR code, download), and it is turned on only after the
+ * person types its last group back, so a kit nobody kept is never the one stored.
+ */
+export function RecoveryKitPanel({ stored, userId, email, onStored }: { stored: StoredVault; userId: string; email: string; onStored: (next: StoredVault) => void }) {
+  const v = useVaultText();
+  const notify = useToast();
+  const [master, setMaster] = useState("");
+  const [made, setMade] = useState<{ kit: string; recovery: NonNullable<StoredVault["recovery"]> } | null>(null);
+  const [typedBack, setTypedBack] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async (recovery: StoredVault["recovery"]) => {
+    const saved = await api.vault.save({ kdf: stored.kdf, wrapped_key: stored.wrapped_key, data: stored.data, recovery, expected_version: stored.version });
+    onStored({ ...stored, recovery, version: saved.version });
+  };
+
+  const make = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setPending(true);
+    try {
+      const { recoveryKey, recovery } = await createRecovery(stored, master, userId);
+      setMade({ kit: formatRecoveryKit(recoveryKey), recovery });
+      recoveryKey.fill(0);
+      setMaster("");
+    } catch (failure) {
+      setError(failure instanceof WrongMasterPassword ? v.wrongMaster : errorText(failure));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const turnOn = async () => {
+    if (!made) return;
+    setPending(true);
+    try {
+      await save(made.recovery);
+      setMade(null);
+      setTypedBack("");
+      notify("success", v.recoverySaved);
+    } catch (failure) {
+      notify("error", errorText(failure));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const remove = async () => {
+    setPending(true);
+    try {
+      await save(null);
+      notify("success", v.recoveryRemoved);
+    } catch (failure) {
+      notify("error", errorText(failure));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const download = () => {
+    if (!made) return;
+    const text = `${v.recoveryFileHeading}\n\n${made.kit}\n\n${v.recoveryFileAccount(email)}\n${v.recoveryFileDate(new Date().toISOString().slice(0, 10))}\n\n${v.recoveryWarning}\n`;
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "qalaa-recovery-kit.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Panel>
+      <PanelHeader title={v.recoveryTitle} />
+      <div className="space-y-4 p-5 text-sm" data-testid="recovery-kit">
+        <p className="text-ink-muted">{v.recoveryExplain}</p>
+        {stored.recovery && !made && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p>{v.recoveryOn(stored.recovery.created_at.slice(0, 10))}</p>
+            <Button size="sm" variant="secondary" pending={pending} onClick={remove}>{v.recoveryRemove}</Button>
+          </div>
+        )}
+        {!made && (
+          <form onSubmit={make} className="max-w-md space-y-3">
+            <Field label={v.recoveryMasterPrompt} error={error ?? undefined}>
+              {(props) => <Input {...props} type="password" autoComplete="current-password" value={master} onChange={(e) => setMaster(e.target.value)} required />}
+            </Field>
+            <Button type="submit" pending={pending}>{stored.recovery ? v.recoveryReplace : v.recoveryCreate}</Button>
+          </form>
+        )}
+        {made && (
+          <div className="space-y-3">
+            <Alert tone="warning">{v.recoveryWarning}</Alert>
+            <code dir="ltr" className="block break-all rounded-control border border-line bg-surface-raised p-3 font-mono text-base" data-testid="recovery-kit-text">
+              {made.kit}
+            </code>
+            <QrCode text={made.kit} label={v.recoveryQrLabel} />
+            <Button size="sm" variant="secondary" onClick={download}>{v.recoveryDownload}</Button>
+            <Field label={v.recoveryTypeBack}>
+              {(props) => <Input {...props} dir="ltr" autoComplete="off" maxLength={4} className="font-mono uppercase" value={typedBack} onChange={(e) => setTypedBack(e.target.value)} />}
+            </Field>
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={typedBack.trim().toUpperCase() !== lastGroup(made.kit)} pending={pending} onClick={turnOn}>{v.recoveryConfirm}</Button>
+              <Button variant="secondary" onClick={() => setMade(null)}>{v.cancel}</Button>
+            </div>
+          </div>
+        )}
+      </div>
     </Panel>
   );
 }
@@ -928,6 +1131,7 @@ export function PasswordVault() {
   const notify = useToast();
   const { session } = useSession();
   const userId = session.status === "signed-in" ? session.user.id : "";
+  const email = session.status === "signed-in" ? session.user.email : "";
   const [phase, setPhase] = useState<Phase>({ name: "loading" });
   const [stored, setStored] = useState<StoredVault | null>(null);
   const [doc, setDoc] = useState<VaultDoc | null>(null);
@@ -1002,10 +1206,11 @@ export function PasswordVault() {
     if (!doc || !stored) return;
     try {
       const fresh = await changeMasterPassword(master, userId, doc);
-      const saved = await api.vault.save({ ...fresh.stored, expected_version: stored.version });
+      // A new vault key: an existing recovery kit would no longer open anything, so it is removed.
+      const saved = await api.vault.save({ ...fresh.stored, recovery: null, expected_version: stored.version });
       key.current = fresh.key;
-      setStored({ ...fresh.stored, version: saved.version });
-      notify("success", v.changed);
+      setStored({ ...fresh.stored, recovery: null, version: saved.version });
+      notify("success", stored.recovery ? v.changedKitRemoved : v.changed);
     } catch (error) {
       notify("error", errorText(error));
     }
@@ -1047,6 +1252,7 @@ export function PasswordVault() {
           }}
         />
       )}
+      {phase.name === "open" && doc && stored && <RecoveryKitPanel stored={stored} userId={userId} email={email} onStored={setStored} />}
       {phase.name === "open" && doc && (
         <OpenVault
           doc={doc}

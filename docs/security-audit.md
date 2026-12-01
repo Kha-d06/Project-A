@@ -48,7 +48,7 @@ claim didn't hold up).
 - Reproducible-build check: see [reproducible-builds.md](reproducible-builds.md).
 
 **Completed in the execution round (2026-12-01):**
-- QA-13: Argon2id (libsodium) for new vaults; PBKDF2 vaults moved at unlock, verified before a single versioned save. Kill switch, and no downgrade. Recovery kit not done.
+- QA-13: Argon2id (libsodium) for new vaults; PBKDF2 vaults moved at unlock, verified before a single versioned save. Kill switch, and no downgrade. Recovery kit.
 - QA-14: sharing formats 2 and 3 (HKDF; bound to purpose, sender and recipient; sender authenticated with static-static ECDH).
 - QA-12, partly: SRI (partial coverage, measured), a tighter CSP, and a trust-model notice on the vault page. The architectural limit stays.
 - QA-05 / QA-11, partly: qalaa-ipc-gate (peer credentials, owner-only pipe DACL), and requests that lower protection need a verified caller.
@@ -59,7 +59,6 @@ claim didn't hold up).
 
 **Open, no external dependency** (next):
 - A reproducible AppImage (its own squashfs and blockmap).
-- The vault recovery kit.
 - Device timing for the Argon2id parameters.
 - The desktop `npm audit` gate (see QA-28).
 
@@ -277,7 +276,7 @@ Severity follows impact × exploitability for this product's users. "Confidence"
 
   The finding stays open: none of this protects against the server itself.
 
-**QA-13 · PBKDF2 instead of a memory-hard KDF; no recovery: Medium (high) · Implemented, pending external cryptographic review; recovery open**
+**QA-13 · PBKDF2 instead of a memory-hard KDF; no recovery: Medium (high) · Implemented (Argon2id and recovery kit), pending external cryptographic review**
 - PBKDF2-SHA256 at 600,000 iterations meets current OWASP guidance, but costs GPU attackers little memory. There is no recovery path: a forgotten master password loses the vault.
 - **Decision (with the owner):** Argon2id plus a recovery kit. The migration re-wraps the vault key at the next unlock and never re-encrypts without a successful unlock. The plan is in [vault-crypto.md §5](vault-crypto.md). It is not shipped in this audit, because a KDF change must be reviewed before it can touch real vaults.
 - **Implemented (2026-12-01, approved by the owner before review):**
@@ -285,7 +284,13 @@ Severity follows impact × exploitability for this product's users. "Confidence"
   - Migration at unlock: re-wrap the same vault key, check the new wrapping decrypts the data, then save once with `expected_version`. The old copy stays on any failure.
   - The server refuses a downgrade, and there is a kill switch.
   - Tests: known-answer vectors (cross-checked against argon2-cffi), legacy opening, migration, interrupted migration, bounds, kill switch.
-- **Not done:** the recovery kit, device timing measurements, and the external review. **Release condition: no public vault launch before the review sign-off.**
+- **Recovery kit (later the same day):** an opt-in printed kit (spec §5.4).
+  - The checksum catches every single typo and neighbour swap (tested exhaustively).
+  - It is saved only after the last group is typed back.
+  - Recovery sets a new vault key and removes the used kit.
+  - Changing the master password removes the kit.
+  - Alembic 0024; upgrade, downgrade and `alembic check` were run on Postgres 16.
+- **Not done:** device timing measurements and the external review. **Release condition: no public vault launch before the review sign-off.**
 
 **QA-14 · Sharing seal uses the raw ECDH output as the AES key, with no context or sender authentication: Low (high) · Formats 2 and 3 implemented, pending external review**
 - **Where:** `vault-sharing.ts`, `sharedAesKey`.

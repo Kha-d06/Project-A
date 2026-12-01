@@ -153,7 +153,8 @@ jobs:
               # Reproducible .deb and AppImage (docs/reproducible-builds.md): the commit time,
               # and mksquashfs with fixed timestamps in place of electron-builder's 4.3.
               export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-              APPIMAGE_TOOLS_PATH="$(bash scripts/appimage-toolset.sh "$(node scripts/appimage-toolset-source.cjs)" "$RUNNER_TEMP/appimage-tools")"
+              node scripts/appimage-toolset-source.cjs "$RUNNER_TEMP/appimage-toolset-path"
+              APPIMAGE_TOOLS_PATH="$(bash scripts/appimage-toolset.sh "$(cat "$RUNNER_TEMP/appimage-toolset-path")" "$RUNNER_TEMP/appimage-tools")"
               export APPIMAGE_TOOLS_PATH
               ;;
           esac

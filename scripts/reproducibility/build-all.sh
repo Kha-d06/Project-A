@@ -65,7 +65,8 @@ if [ "$what" = linux-packages ]; then
   rm -rf "$out/.target"
   unset ELECTRON_SKIP_BINARY_DOWNLOAD
   step "npm ci and build" bash -c "cd '$src/apps/desktop' && npm ci --no-audit --no-fund && NODE_ENV=production npm run build"
-  toolset_src="$(cd "$src/apps/desktop" && node scripts/appimage-toolset-source.cjs)"
+  step "fetch the AppImage toolset" bash -c "cd '$src/apps/desktop' && node scripts/appimage-toolset-source.cjs '$out/.toolset-path'"
+  toolset_src="$(cat "$out/.toolset-path")" && rm -f "$out/.toolset-path"
   APPIMAGE_TOOLS_PATH="$(bash "$src/apps/desktop/scripts/appimage-toolset.sh" "$toolset_src" "$out/.appimage-tools")"
   export APPIMAGE_TOOLS_PATH
   step "electron-builder" bash -c "cd '$src/apps/desktop' && npx electron-builder --linux deb AppImage --publish never -c.directories.output='$out/.pkg'"

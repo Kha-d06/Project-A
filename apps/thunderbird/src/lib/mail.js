@@ -84,3 +84,25 @@ export function cleanServerUrl(raw) {
   }
   return url.origin;
 }
+
+const QR_TYPES = /^(image\/(png|jpe?g)|application\/pdf)$/i;
+const MAX_QR_FILE_BYTES = 15 * 1024 * 1024;
+
+/**
+ * Parts of a message worth searching for QR codes: PNG and JPEG images
+ * (attached or inline) and PDF attachments, by declared type or file name.
+ * Returns at most `max` part names, each within the size cap when the size is known.
+ */
+export function qrParts(full, max = 10) {
+  const found = [];
+  const walk = (part) => {
+    if (!part || found.length >= max) return;
+    const type = String(part.contentType ?? "").toLowerCase();
+    const named = /\.(png|jpe?g|pdf)$/i.test(String(part.name ?? ""));
+    const fits = typeof part.size !== "number" || part.size <= MAX_QR_FILE_BYTES;
+    if (part.partName && (QR_TYPES.test(type) || (named && type === "application/octet-stream")) && fits) found.push(part.partName);
+    for (const child of part.parts ?? []) walk(child);
+  };
+  walk(full);
+  return found;
+}

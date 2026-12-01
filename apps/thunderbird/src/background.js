@@ -1,6 +1,7 @@
 /**
  * Checks each email when it is opened, on this computer. The rule pack is
  * downloaded once a day and the threat list's hash prefixes every 6 hours.
+ * Images and PDF attachments are searched for QR codes here too (lib/qr-scan.js).
  * Nothing from a message is sent: links are matched by hash prefix
  * (lib/threat-prefix.js), and only on a prefix hit are a few 4-byte prefixes,
  * mixed with random ones, sent to fetch the full hashes for a local compare.
@@ -8,7 +9,9 @@
 import { analyzeLocally, compilePack, linksIn, verdict } from "./lib/analysis.js";
 import { LIST_REFRESH_MS, createLinkChecker } from "./lib/threat-prefix.js";
 import { language, t } from "./lib/i18n.js";
-import { badgeFor, toCheckRequest } from "./lib/mail.js";
+import { badgeFor, qrParts, toCheckRequest } from "./lib/mail.js";
+import { qrLinksIn } from "./lib/qr-scan.js";
+import { decodeImage, inflate, jsQR, readParts } from "./lib/qr-platform.js";
 
 const PACK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const results = new Map(); // message id -> { state, result?, error? }
@@ -91,12 +94,17 @@ export async function checkMessage(message) {
   try {
     const lang = language();
     const s = t();
-    const email = toCheckRequest(await messenger.messages.getFull(message.id), message);
+    const full = await messenger.messages.getFull(message.id);
+    const email = toCheckRequest(full, message);
+    // QR codes in images and PDFs, decoded here; their links join the checks below.
+    const qr = jsQR ? await qrLinksIn(await readParts(message.id, qrParts(full)), { jsQR, decodeImage, inflate }) : { links: [], unchecked: qrParts(full).length };
+    email.qr_links = qr.links;
     const pack = await rulePack(serverUrl);
     const links = await linkChecker(serverUrl)(linksIn(email), lang);
     const result = verdict([...analyzeLocally(email, pack, lang), ...links.findings], lang);
     const limitations = [...links.limitations];
     if (!pack) limitations.push(s.rulesUnavailable);
+    if (qr.unchecked > 0) limitations.push(s.qrUnchecked(qr.unchecked));
     const entry = { state: "done", result: { ...result, limitations } };
     results.set(message.id, entry);
     if (results.size > 500) results.delete(results.keys().next().value);

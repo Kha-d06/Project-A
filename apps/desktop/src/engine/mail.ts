@@ -27,7 +27,7 @@ import {
   linksIn,
   verdict as combine,
 } from "../../../thunderbird/src/lib/analysis.js";
-import { qrLinks } from "./qr";
+import { qrLinks, qrLinksWithPdfs } from "./qr";
 import { LIST_REFRESH_MS, type StoredThreatList, type ThreatHashMatch, createLinkChecker } from "../../../thunderbird/src/lib/threat-prefix.js";
 
 export interface MailAccount {
@@ -144,6 +144,16 @@ export function toCheckRequest(parsed: ParsedMail): EmailCheckRequest {
     text,
     links: html ? htmlLinks(html) : [],
   };
+}
+
+/** As toCheckRequest, with QR codes searched in PDF attachments as well as images. */
+export async function toCheckRequestWithAttachments(parsed: ParsedMail): Promise<EmailCheckRequest> {
+  const request = toCheckRequest(parsed);
+  const files = (parsed.attachments ?? []).filter(
+    (a) => a.content?.length && (/^(image\/(png|jpe?g)|application\/pdf)$/i.test(a.contentType) || (/\.pdf$/i.test(a.filename ?? "") && a.contentType === "application/octet-stream")),
+  );
+  if (files.length) request.qr_links = (await qrLinksWithPdfs(files.map((a) => ({ content: a.content })))).links;
+  return request;
 }
 
 const PACK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -277,7 +287,7 @@ export async function scanInbox(
     let lastUid = fresh ? 0 : state.lastUid;
     for (const message of messages.sort((a, b) => a.uid - b.uid)) {
       const parsed = await simpleParser(message.source, { skipImageLinks: true, skipTextToHtml: true });
-      const verdict = await checkMessage(toCheckRequest(parsed), compiled, links, lang);
+      const verdict = await checkMessage(await toCheckRequestWithAttachments(parsed), compiled, links, lang);
       added.push({
         uid: message.uid,
         from: parsed.from?.text ?? "",

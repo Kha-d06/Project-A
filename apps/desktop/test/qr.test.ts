@@ -6,7 +6,7 @@ import { PNG } from "pngjs";
 import { describe, expect, it } from "vitest";
 
 import { analyzeLocally, compilePack, verdict } from "../../thunderbird/src/lib/analysis.js";
-import { decodeQr, imageKind, imageSize, qrLinks } from "../src/engine/qr";
+import { decodeQr, imageKind, imageSize, qrLinks, qrLinksWithPdfs } from "../src/engine/qr";
 
 const fixture = (name: string) => readFileSync(join(__dirname, "fixtures", "qr", name));
 
@@ -61,5 +61,26 @@ describe("QR codes in email images", () => {
     const ticket = analyzeLocally({ ...email, from_header: "Events <tickets@example.org>", subject: "Your ticket", text: "See you there!", qr_links: qrLinks([{ content: fixture("ticket.png") }]) }, pack, "en");
     expect(ticket.map((f) => `${f.severity}:${f.category}`)).toEqual(["low:qr_code"]);
     expect(verdict(ticket).risk).toBe("no_known_threat");
+  });
+});
+
+describe("QR codes in PDF attachments", () => {
+  const pdf = (name: string) => readFileSync(join(__dirname, "../../thunderbird/test/fixtures/qr", name));
+
+  it("finds QR links in Flate, 1-bit and JPEG images inside PDFs", async () => {
+    const result = await qrLinksWithPdfs([{ content: pdf("rgb-predictor.pdf") }, { content: pdf("gray1-icc.pdf") }, { content: pdf("dct.pdf") }]);
+    expect(result.links).toEqual(["https://paypa1-login.example/verify?id=93", "https://www.example.org/tickets/123"]);
+    expect(result.unchecked).toBe(0);
+  });
+
+  it("drops bombs, skips encrypted and unsupported PDFs, and counts them", async () => {
+    const result = await qrLinksWithPdfs([{ content: pdf("bomb.pdf") }, { content: pdf("encrypted.pdf") }, { content: pdf("unsupported.pdf") }]);
+    expect(result.links).toEqual([]);
+    expect(result.unchecked).toBe(4);
+  });
+
+  it("handles a truncated PDF without throwing", async () => {
+    const whole = pdf("rgb-predictor.pdf");
+    expect((await qrLinksWithPdfs([{ content: whole.subarray(0, 900) }])).links).toEqual([]);
   });
 });

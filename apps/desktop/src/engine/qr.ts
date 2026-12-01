@@ -11,12 +11,17 @@
  *    4096 pixels a side or 12 megapixels is skipped (decompression bombs);
  *  - JPEG decoding has its own resolution and memory caps;
  *  - large images are scaled down before the QR search, which bounds its time.
+ * PDF attachments: their embedded raster images are extracted by the shared,
+ * bounded parser in apps/thunderbird/src/lib/pdf-images.js (no rendering).
  * Pure JavaScript decoders (jsQR, pngjs, jpeg-js): no native code parses the image.
  * The decoded text is never opened or fetched; it is only checked.
  */
 import jsQR from "jsqr";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
+import { inflateSync } from "node:zlib";
+
+import { PDF_LIMITS, isPdf, pdfImages } from "../../../thunderbird/src/lib/pdf-images.js";
 
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_IMAGES = 10;
@@ -115,4 +120,60 @@ export function qrLinks(images: { content: Uint8Array; contentType?: string }[])
     if (text && /^https?:\/\//i.test(text) && !out.includes(text)) out.push(text.slice(0, 2048));
   }
   return out;
+}
+
+/** zlib inflate that throws past `maxOutput` bytes (decompression bombs are dropped). */
+function cappedInflate(data: Uint8Array, maxOutput: number): Uint8Array | null {
+  try {
+    return new Uint8Array(inflateSync(data, { maxOutputLength: maxOutput }));
+  } catch {
+    return null;
+  }
+}
+
+function qrInPixels(img: { data: Uint8ClampedArray; width: number; height: number }): string | null {
+  const find = (i: typeof img) => jsQR(i.data, i.width, i.height, { inversionAttempts: "attemptBoth" })?.data ?? null;
+  const small = scaled(img);
+  return find(small) ?? (small === img || img.width * img.height > 4_000_000 ? null : find(img));
+}
+
+/**
+ * QR links in images and PDFs. `unchecked` counts files or embedded images
+ * that couldn't be searched (unsupported, encrypted, oversized or damaged).
+ */
+export async function qrLinksWithPdfs(files: { content: Uint8Array }[]): Promise<{ links: string[]; unchecked: number }> {
+  const texts: (string | null)[] = [];
+  let unchecked = 0;
+  for (const [i, file] of files.entries()) {
+    if (i >= MAX_IMAGES) {
+      unchecked++;
+      continue;
+    }
+    const bytes = file.content;
+    if (isPdf(bytes)) {
+      if (bytes.length > PDF_LIMITS.maxBytes) {
+        unchecked++;
+        continue;
+      }
+      const found = await pdfImages(bytes, { inflate: cappedInflate });
+      if (found.encrypted || found.truncated) unchecked++;
+      unchecked += found.skipped;
+      for (const image of found.images) {
+        if (image.kind === "jpeg") {
+          const text = decodeQr(image.bytes);
+          if (text === null && !decodePixels(image.bytes)) unchecked++;
+          texts.push(text);
+        } else texts.push(qrInPixels(image));
+      }
+    } else {
+      if (!decodePixels(bytes)) unchecked++;
+      texts.push(decodeQr(bytes));
+    }
+  }
+  const links: string[] = [];
+  for (const raw of texts) {
+    const text = raw?.trim();
+    if (text && /^https?:\/\//i.test(text) && !links.includes(text.slice(0, 2048))) links.push(text.slice(0, 2048));
+  }
+  return { links, unchecked };
 }

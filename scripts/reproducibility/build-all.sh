@@ -3,7 +3,7 @@
 # checkout, into <out>. Run it twice from two separate checkouts of the same
 # commit and compare the results with compare.py (docs/reproducible-builds.md).
 #
-#   build-all.sh <checkout> <out> [js|rust|all]
+#   build-all.sh <checkout> <out> [js|rust|linux-packages|all]
 #
 # Inputs that would otherwise vary are fixed:
 #   SOURCE_DATE_EPOCH  the commit time, for archive timestamps
@@ -32,9 +32,28 @@ fi
 if [ "$what" = rust ] || [ "$what" = all ]; then
   export CARGO_INCREMENTAL=0
   export RUSTFLAGS="--remap-path-prefix=$src=/qalaa --remap-path-prefix=$out=/out --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo -C link-arg=-Wl,--build-id=none"
-  (cd "$src/apps/desktop-native" && cargo build --release --locked -p qalaa-scan -p qalaa-dns --target-dir "$out/.target" >/dev/null 2>&1)
+  (cd "$src/apps/desktop-native" && cargo build --release --locked -p qalaa-scan -p qalaa-dns -p qalaa-ipc-gate --target-dir "$out/.target" >/dev/null 2>&1)
   mkdir -p "$out/native"
-  cp "$out/.target/release/qalaa-scan" "$out/.target/release/qalaa-dns" "$out/native/"
+  cp "$out/.target/release/qalaa-scan" "$out/.target/release/qalaa-dns" "$out/.target/release/qalaa-ipc-gate" "$out/native/"
   rm -rf "$out/.target"
+fi
+
+# The .deb installer, with the gate bundled as in a release. electron-builder
+# takes the archive timestamps from SOURCE_DATE_EPOCH, and scripts/after-pack.cjs
+# fixes file modes and times. Not covered (docs/reproducible-builds.md): the
+# AppImage (its bundled mksquashfs 4.3 stamps the build time), .rpm, and the
+# Windows and macOS installers.
+if [ "$what" = linux-packages ]; then
+  export CARGO_INCREMENTAL=0
+  export RUSTFLAGS="--remap-path-prefix=$src=/qalaa --remap-path-prefix=$out=/out --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo -C link-arg=-Wl,--build-id=none"
+  (cd "$src/apps/desktop-native" && cargo build --release --locked -p qalaa-ipc-gate --target-dir "$out/.target" >/dev/null 2>&1)
+  mkdir -p "$src/apps/desktop/native-bin" && cp "$out/.target/release/qalaa-ipc-gate" "$src/apps/desktop/native-bin/"
+  rm -rf "$out/.target"
+  unset ELECTRON_SKIP_BINARY_DOWNLOAD
+  (cd "$src/apps/desktop" && npm ci --no-audit --no-fund >/dev/null && NODE_ENV=production npm run build >/dev/null \
+    && npx electron-builder --linux deb --publish never -c.directories.output="$out/.pkg" >/dev/null)
+  mkdir -p "$out/linux-packages"
+  cp "$out"/.pkg/*.deb "$out/linux-packages/"
+  rm -rf "$out/.pkg"
 fi
 echo "Built $what from $src into $out (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH)"

@@ -28,7 +28,10 @@ python3 a/scripts/reproducibility/compare.py out-a out-b
 | Thunderbird add-on `.xpi` | Byte-for-byte: sorted entries, fixed timestamps from `SOURCE_DATE_EPOCH`, no extra attributes | Same |
 | `qalaa-dns` (Linux x86-64 release) | Byte-for-byte when built from different paths | Locally: identical SHA-256 |
 | `qalaa-scan` (Linux x86-64 release) | Byte-for-byte when built from different paths | Locally, with `build-all.sh`: identical SHA-256; CI job `native` |
-| Desktop installers (AppImage, .deb, .rpm, NSIS .exe, .dmg) | **Not reproducible yet** | — |
+| `qalaa-ipc-gate` (Linux x86-64 release) | Byte-for-byte when built from different paths | Inside the .deb below (identical across two clones); CI job `native` |
+| **Linux .deb** (`build-all.sh … linux-packages`), gate included | **Byte-for-byte** | Locally, 2026-12-01: two fresh clones at different paths, separate npm caches, each building the gate and the package; SHA-256 `1c0f1a96…7737` both times. Without `SOURCE_DATE_EPOCH` the package differs (checked), so the fixed time is what makes it match. CI job `linux-packages`, which also fails on any world-writable file. |
+| Linux AppImage | **Not reproducible**: same files, contents, sizes, modes and owners in both builds (checked with `unsquashfs`); only timestamps differ | See below |
+| .rpm, NSIS .exe, .dmg | Not checked | — |
 | `qalaa-command`, `qalaa-guardian-pet` | Not in the check yet: they need the Slint system libraries on the runner | — |
 | Android APK | Not checked | — |
 | Server container images | Not checked: base images are tags, not digests | — |
@@ -52,15 +55,29 @@ python3 a/scripts/reproducibility/compare.py out-a out-b
   - `CARGO_INCREMENTAL=0`.
 - **No secrets:** signing happens after this, offline, and isn't compared. The check needs no key, certificate or token.
 
-## Why the installers aren't reproducible yet
+## The installers
 
-- **electron-builder:** it writes timestamps and file order into the AppImage squashfs, the .deb and .rpm archives and the NSIS installer, and doesn't honour `SOURCE_DATE_EPOCH` everywhere.
-- **Code signing:** Authenticode and Developer ID signatures embed a timestamp, so signed installers differ by design.
+**.deb:** reproducible.
+- electron-builder takes the `ar` and `tar` timestamps from `SOURCE_DATE_EPOCH`, with owners root:root.
+- `apps/desktop/scripts/after-pack.cjs` sets every packaged file's mode and time before any installer is made.
+- Two builds from two separate clones gave the same bytes.
 
-The plan:
-1. compare the **unpacked** application (`app.asar` contents and the bundled binaries) before packaging, which are the bundles above;
-2. then make the Linux packages reproducible (fixed mtimes, sorted squashfs, `SOURCE_DATE_EPOCH` for dpkg/rpm);
-3. for signed installers, publish the unsigned build's hash next to the signed one, so the signature can be stripped and compared.
+**File modes, a security fix found while checking this:** before `after-pack.cjs`, electron-builder unpacked Electron ignoring the umask. The .deb, .rpm and AppImage then installed:
+- 62 world-writable files (mode 0666);
+- 6 world-writable executables (0777), including the main `qalaa-desktop` program, `libffmpeg.so` and `chrome-sandbox`.
+
+Any local user could have replaced them and run code in other users' Qalaa, and a replaced `chrome-sandbox` would be made setuid root by the .deb's `postinst` on systems without user namespaces. Now directories and executables are 0755, other files 0644, and the CI job fails on any world-writable entry.
+
+**AppImage:** not reproducible yet.
+- electron-builder copies the app into a staging folder after `afterPack`, which gives files the current time.
+- Its bundled `mksquashfs` is 4.3 (2017), which ignores `SOURCE_DATE_EPOCH` and stamps the filesystem with the build time.
+- electron-builder doesn't expose `mksquashfs`'s options, and it appends an update blockmap computed over those bytes.
+
+The fix is to build the AppImage's squashfs ourselves (squashfs-tools 4.4 or later with `-mkfs-time` and `-all-time`) and regenerate the blockmap. That changes the update path, so it's left for its own change.
+
+**Others:**
+- **.rpm:** `rpmbuild` records the build host and time. Not checked.
+- **Windows and macOS installers:** built on those systems and signed (signatures embed a timestamp). The plan is to publish the unsigned build's hash next to the signed file.
 
 ## What a passing check does and doesn't prove
 

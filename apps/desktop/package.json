@@ -139,7 +139,8 @@
           "qalaa-ipc-gate.exe"
         ]
       }
-    ]
+    ],
+    "afterPack": "./scripts/after-pack.cjs"
   },
   "desktopName": "qalaa-desktop.desktop"
 }

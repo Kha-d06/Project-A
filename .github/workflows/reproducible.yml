@@ -78,3 +78,35 @@ jobs:
         with:
           name: reproducibility-native
           path: report-native.md
+
+  linux-packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: a
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: b
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+          node-version: "22.23.5"
+      - name: Both checkouts are this commit
+        run: |
+          test "$(git -C a rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C b rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build A (.deb, gate included)
+        run: npm_config_cache="$RUNNER_TEMP/npm-a" a/scripts/reproducibility/build-all.sh a out-a linux-packages
+      - name: Build B (.deb, gate included)
+        run: npm_config_cache="$RUNNER_TEMP/npm-b" b/scripts/reproducibility/build-all.sh b out-b linux-packages
+      - name: Compare
+        run: python3 a/scripts/reproducibility/compare.py out-a out-b --report report-linux-packages.md
+      - name: No world-writable files in the package
+        run: |
+          if dpkg-deb -c out-a/linux-packages/*.deb | awk '$1 ~ /^-.......w./ || $1 ~ /^d.......w./' | grep .; then exit 1; fi
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reproducibility-linux-packages
+          path: report-linux-packages.md

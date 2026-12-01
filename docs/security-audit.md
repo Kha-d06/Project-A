@@ -1,4 +1,4 @@
-# Qalaa security audit (2026-11-26)
+# Qalaa security audit (2026-11-26, updated 2026-12-01)
 
 An evidence-based audit of the whole repository. The external review's points were
 treated as hypotheses and checked against the code. Each finding names the files it
@@ -13,7 +13,7 @@ claim didn't hold up).
 - QA-01, QA-02: elevated command injection.
 - QA-03: signed update check, with an encrypted-key offline tool that has `keygen`, `pubkey`, `sign` and `verify`.
 - QA-04: socket folder.
-- QA-05: client-side pipe check (Windows run still to do).
+- QA-05: client-side pipe check, and the service side through qalaa-ipc-gate (owner-only DACL, first instance, client SID). Checked on a Windows CI runner; the two-user VM run is still to do.
 - QA-06 to QA-10.
 - QA-20: X-Forwarded-For.
 - QA-21: public-suffix autofill.
@@ -27,16 +27,15 @@ claim didn't hold up).
 |---|---|---|
 | Update-signing key (QA-03) | offline key ceremony | [release-signing-key.md](release-signing-key.md); then pin the 64-hex public key |
 | Authenticode, Developer ID, notarisation (QA-23) | certificates, Apple and Azure accounts | [code-signing.md](code-signing.md), `release.yml` |
-| Windows pipe check, verified (QA-05) | a Windows VM | [windows-pipe-test.md](windows-pipe-test.md), `tools/windows-pipe-test/squat.ps1` |
+| Windows pipe check with two users (QA-05, V1–V12) | a Windows VM | [windows-pipe-test.md](windows-pipe-test.md), `tools/windows-pipe-test/squat.ps1` |
 | Endpoint Security (QA-16) | Apple entitlement; not blocking | [macos-endpoint-security.md](macos-endpoint-security.md) |
 
 **Waiting for approval or review** (nothing irreversible done):
 
 | Item | Gate |
 |---|---|
-| Argon2id and recovery-kit migration (QA-13) | independent review of [vault-migration-spec.md](vault-migration-spec.md) §10, then owner approval for release A, then for enabling migration |
-| Sharing format v2 (QA-14) | same reviewer: it changes how shared entries are encrypted |
-| Same-user IPC hardening (QA-11) | design choice between peer-credential checks and a privileged service |
+| Argon2id migration (QA-13) and sharing format 2 (QA-14) | **Implemented, pending external cryptographic review before public launch.** Implementation and tests aren't approval. [vault-migration-spec.md](vault-migration-spec.md) §10. |
+| Same-user IPC hardening (QA-11) | code signing, so the gate can check the client executable's signature |
 | Web vault delivery (QA-12) | product decision: an extension or native-only vault, or a signed web bundle |
 
 **Completed in the follow-up round:**
@@ -48,10 +47,22 @@ claim didn't hold up).
 - QA-26: Dependabot majors.
 - Reproducible-build check: see [reproducible-builds.md](reproducible-builds.md).
 
+**Completed in the execution round (2026-12-01):**
+- QA-13: Argon2id (libsodium) for new vaults; PBKDF2 vaults moved at unlock, verified before a single versioned save. Kill switch, and no downgrade. Recovery kit not done.
+- QA-14: sharing format 2 (HKDF, bound to purpose and recipient). Sender signatures not done.
+- QA-12, partly: SRI (partial coverage, measured), a tighter CSP, and a trust-model notice on the vault page. The architectural limit stays.
+- QA-05 / QA-11, partly: qalaa-ipc-gate (peer credentials, owner-only pipe DACL), and requests that lower protection need a verified caller.
+- QR codes in the Thunderbird add-on and in PDF attachments (Thunderbird and desktop).
+- Reproducible Linux .deb.
+- QA-27: world-writable files in the Linux installers.
+- QA-26: Actions on the Node 24 majors.
+
 **Open, no external dependency** (next):
-- An owner-only pipe DACL.
-- QR decoding in the Thunderbird add-on and in PDFs.
-- Reproducibility of the packaged installers.
+- A reproducible AppImage (its own squashfs and blockmap).
+- The vault recovery kit.
+- Sender-signed shares.
+- Device timing for the Argon2id parameters.
+- The desktop `npm audit` gate (see QA-28).
 
 Related specifications: [update signing](update-signing.md), [vault cryptography](vault-crypto.md),
 [security notes](security.md) (per-feature design, including URL-checking privacy).
@@ -235,9 +246,11 @@ Severity follows impact × exploitability for this product's users. "Confidence"
   - a 5-second `hello` deadline, at most 8 unauthenticated and 64 total connections.
 
   Tested on Linux (`test/ipc-hardening.test.ts`).
-- **Still open:** an owner-only DACL, which needs a native listener. The same-user limit is QA-11.
+- **Done (native listener, 2026-12-01):** `crates/qalaa-ipc-gate` creates the pipe with `O:<sid>D:P(A;;GA;;;<sid>)`, `FILE_FLAG_FIRST_PIPE_INSTANCE` and `PIPE_REJECT_REMOTE_CLIENTS`, and checks each client's token SID. Packaged builds refuse to start without it.
+  - On a Windows CI runner (`desktop-windows-gate`): the relay works, the pipe's owner and every ACL entry are the current user, and a second listener on the same name fails.
+  - **Not yet run with two Windows users:** see V2, V6, V11 and V12 in the procedure. The same-user limit is QA-11.
 
-**QA-11 · Any program running as the person can drive the daemon: High (high) · Open (architectural)**
+**QA-11 · Any program running as the person can drive the daemon: High (high) · Open (architectural; stage 1 partly done)**
 - **Where:** `core/server.ts`. The token file is readable by every process of that user.
 - **Impact:** malware running as the user can switch off watching, Safe DNS and ransomware protection, restore quarantined files, or start elevation prompts that look like Qalaa's. There is no tamper resistance on any OS.
 - **Fix, staged:**
@@ -245,6 +258,10 @@ Severity follows impact × exploitability for this product's users. "Confidence"
   2. Destructive or protective-off methods confirmed in the native UI's own window, never on the daemon's word alone.
   3. A privileged service (Windows service / launchd daemon) holding protection state, with the user daemon unprivileged.
 - **Limit to state:** same-user malware can always do much of this by other means. The aim is to stop Qalaa being the easiest switch.
+- **Done (2026-12-01), and what it does and doesn't change:**
+  - **The gate (`qalaa-ipc-gate`):** connections come through a native listener that reads the peer's user from the kernel (`SO_PEERCRED` / `getpeereid`) or the pipe client's token SID, and closes other users' connections before reading anything. Tested in CI as root, with a client of another uid.
+  - **Requests that lower protection** (restore from quarantine, exclusions, trusting devices or listeners, resuming halted processes, VPN guard, any switch turned off, unclear parameters) need a gate-verified caller. They are refused before the handler runs (`core/authorize.ts`).
+  - **Doesn't change:** a program running as **the same user** passes the same check. Allowing only Qalaa's own signed executables needs code signing (a manual dependency), so this finding stays High and open.
 
 **QA-12 · The web vault runs code served by the server that stores the ciphertext: High (high) · Open (architectural)**
 - **Where:** `apps/web`. A strict nonce CSP (`src/proxy.ts`) limits XSS, but not the server itself.
@@ -253,12 +270,25 @@ Severity follows impact × exploitability for this product's users. "Confidence"
   - Recommend the extension or the native app for vault use, and state the caveat on the vault page.
   - Later, a signed, integrity-pinned web bundle.
 - See [vault-crypto.md §6](vault-crypto.md).
+- **Done (2026-12-01):**
+  - **Trust-model notice** on the vault page (EN/AR): the web vault is weaker than the extension and the native app, and self-hosted operators hold the same position as the server.
+  - **SRI:** `experimental.sri` (SHA-384). **Measured coverage:** 28 of 52 script references carry a hash, and all 28 match; Next.js leaves the other 24 chunks without one.
+  - **CSP:** `'wasm-unsafe-eval'` (for libsodium) and `upgrade-insecure-requests` added.
+  - **Self-hosting risks** documented in operations.md.
 
-**QA-13 · PBKDF2 instead of a memory-hard KDF; no recovery: Medium (high) · Open (migration designed, not run)**
+  The finding stays open: none of this protects against the server itself.
+
+**QA-13 · PBKDF2 instead of a memory-hard KDF; no recovery: Medium (high) · Implemented, pending external cryptographic review; recovery open**
 - PBKDF2-SHA256 at 600,000 iterations meets current OWASP guidance, but costs GPU attackers little memory. There is no recovery path: a forgotten master password loses the vault.
 - **Decision (with the owner):** Argon2id plus a recovery kit. The migration re-wraps the vault key at the next unlock and never re-encrypts without a successful unlock. The plan is in [vault-crypto.md §5](vault-crypto.md). It is not shipped in this audit, because a KDF change must be reviewed before it can touch real vaults.
+- **Implemented (2026-12-01, approved by the owner before review):**
+  - Argon2id via libsodium 0.8.4 (64 MiB, 3 passes), with explicit, bounded KDF metadata checked by client and server.
+  - Migration at unlock: re-wrap the same vault key, check the new wrapping decrypts the data, then save once with `expected_version`. The old copy stays on any failure.
+  - The server refuses a downgrade, and there is a kill switch.
+  - Tests: known-answer vectors (cross-checked against argon2-cffi), legacy opening, migration, interrupted migration, bounds, kill switch.
+- **Not done:** the recovery kit, device timing measurements, and the external review. **Release condition: no public vault launch before the review sign-off.**
 
-**QA-14 · Sharing seal uses the raw ECDH output as the AES key, with no context or sender authentication: Low (high) · Open**
+**QA-14 · Sharing seal uses the raw ECDH output as the AES key, with no context or sender authentication: Low (high) · Format 2 implemented, pending review; sender signatures open**
 - **Where:** `vault-sharing.ts`, `sharedAesKey`.
 - **Detail:**
   - The ECDH output is not fed through a KDF and is not bound to the sender, recipient or purpose.
@@ -268,6 +298,11 @@ Severity follows impact × exploitability for this product's users. "Confidence"
   - AES-GCM with those as associated data;
   - the sender's static key signing the ephemeral key (ECDSA P-256);
   - v1 kept for opening old shares.
+- **Implemented (2026-12-01):**
+  - **Format 2:** a `QS\x02` header; HKDF-SHA256 over the ECDH bits, salted with both public keys, with `info` and AES-GCM associated data `qalaa-share:2:<purpose>:<recipient id>`.
+  - **Format 1** is still opened, and reported as such.
+  - **Tests:** binding to purpose and recipient, tampering, truncation, the wrong key, legacy shares.
+  - **Not done:** the sender's signature, so the server can still forge a share's sender. Pending the same external review.
 
 **QA-15 · Windows endpoint visibility is thin: Medium (high) · Accepted (positioning decided)**
 - **Present:**
@@ -356,7 +391,28 @@ Severity follows impact × exploitability for this product's users. "Confidence"
 - **Found:** after SHA pinning, Dependabot opened pull requests jumping checkout, setup-node, setup-python, upload-artifact and setup-gradle to new major versions. Three of its updates also failed on a parser error (`actions/actions/checkout`).
 - **Why it matters:** major versions change runtimes and inputs, so they shouldn't merge on autopilot.
 - **Fix:** `.github/dependabot.yml` now ignores major versions and groups minor and patch updates.
-- **Open:** the Node 20 deprecation warning on the v4 actions; upgrade to the current majors by hand. The pins themselves were checked: each SHA is the commit `git ls-remote` reports for that release tag in the action's own repository, and CI ran them.
+- **Done (2026-12-01):** every action moved by hand to its current major on Node 24, pinned by SHA with a version comment:
+  - checkout v7.0.1, setup-node v7.1.0, setup-python v7.1.0, setup-java v6.3.0;
+  - cache v6.1.0, upload-artifact v7.0.2, download-artifact v8.0.2;
+  - gradle/actions/setup-gradle v6.4.1.
+
+  The inputs in use were checked against each release; the only removed input (`always-auth`) wasn't used. `scripts/check-workflows.py` (run in CI) rejects a tag pin, a missing version comment and the doubled `actions/actions/` path. The pins themselves were checked: each SHA is the commit `git ls-remote` reports for that release tag in the action's own repository, and CI ran them.
+
+**QA-27 · Linux installers shipped world-writable files: High (high) · Fixed**
+- **Found** while checking the packages' reproducibility. electron-builder unpacked Electron ignoring the umask, so the .deb, .rpm and AppImage contained:
+  - 62 files with mode 0666;
+  - 6 executables with mode 0777, including `/opt/Qalaa Desktop/qalaa-desktop`, `libffmpeg.so` and `chrome-sandbox`.
+- **Impact:** on a multi-user system, any local user could replace the program or a library and run code as whoever starts Qalaa next. The .deb's `postinst` makes `chrome-sandbox` setuid root on systems without user namespaces.
+- **Fix:** `apps/desktop/scripts/after-pack.cjs` sets directories and executables to 0755 and everything else to 0644 before any installer is built. The CI job `linux-packages` fails on any world-writable entry.
+- **Tests:** `test/after-pack.test.ts`, and the .deb listing checked: 0 world-writable entries.
+- **Existing installs** keep the old modes until they are upgraded.
+
+**QA-28 · Desktop `npm audit --audit-level=high` gate fails: Medium (high) · Open (waiting on the dependency age rule)**
+- **What:** GHSA-ghv9-86vm-4v8m (critical), command injection when cross-spawn 7.0.6 spawns batch files on Windows.
+- **Where it comes in:** through electron-builder, a build-time dev dependency. `npm audit --omit=dev` reports 0 vulnerabilities for what ships.
+- **Fix:** the fixed versions (7.1.0 to 7.1.2) were published 28–29 Nov 2026. Under the rule that dependencies are at least two weeks old, they can be pinned (with an npm `overrides` entry) from about 12 Dec 2026.
+- **Until then:** the desktop CI job's audit step fails, and the steps after it (Linux packaging) are skipped. The gate was not weakened.
+- **Exposure meanwhile:** the Windows release build runs electron-builder with Qalaa's own configuration, not with input from users.
 
 ### Checked and sound (no change needed)
 

@@ -19,6 +19,19 @@ export TZ=UTC LC_ALL=C
 # The bundles don't need the Electron runtime itself.
 export ELECTRON_SKIP_BINARY_DOWNLOAD=1
 
+# Runs a step quietly, but shows the end of its output if it fails.
+step() {
+  local name="$1"; shift
+  local log; log="$(mktemp)"
+  if ! "$@" >"$log" 2>&1; then
+    echo "Step failed: $name" >&2
+    tail -n 80 "$log" >&2
+    rm -f "$log"
+    return 1
+  fi
+  rm -f "$log"
+}
+
 if [ "$what" = js ] || [ "$what" = all ]; then
   : "${FILTER_LIST_DIR:?set FILTER_LIST_DIR to the downloaded filter lists}"
   (cd "$src/apps/extension" && npm ci --no-audit --no-fund >/dev/null && NODE_ENV=production npm run build >/dev/null && NODE_ENV=production npm run build:firefox >/dev/null)
@@ -47,14 +60,15 @@ fi
 if [ "$what" = linux-packages ]; then
   export CARGO_INCREMENTAL=0
   export RUSTFLAGS="--remap-path-prefix=$src=/qalaa --remap-path-prefix=$out=/out --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo -C link-arg=-Wl,--build-id=none"
-  (cd "$src/apps/desktop-native" && cargo build --release --locked -p qalaa-ipc-gate --target-dir "$out/.target" >/dev/null 2>&1)
+  step "build qalaa-ipc-gate" bash -c "cd '$src/apps/desktop-native' && cargo build --release --locked -p qalaa-ipc-gate --target-dir '$out/.target'"
   mkdir -p "$src/apps/desktop/native-bin" && cp "$out/.target/release/qalaa-ipc-gate" "$src/apps/desktop/native-bin/"
   rm -rf "$out/.target"
   unset ELECTRON_SKIP_BINARY_DOWNLOAD
-  (cd "$src/apps/desktop" && npm ci --no-audit --no-fund >/dev/null && NODE_ENV=production npm run build >/dev/null)
-  APPIMAGE_TOOLS_PATH="$(bash "$src/apps/desktop/scripts/appimage-toolset.sh" "$(cd "$src/apps/desktop" && node scripts/appimage-toolset-source.cjs)" "$out/.appimage-tools")"
+  step "npm ci and build" bash -c "cd '$src/apps/desktop' && npm ci --no-audit --no-fund && NODE_ENV=production npm run build"
+  toolset_src="$(cd "$src/apps/desktop" && node scripts/appimage-toolset-source.cjs)"
+  APPIMAGE_TOOLS_PATH="$(bash "$src/apps/desktop/scripts/appimage-toolset.sh" "$toolset_src" "$out/.appimage-tools")"
   export APPIMAGE_TOOLS_PATH
-  (cd "$src/apps/desktop" && npx electron-builder --linux deb AppImage --publish never -c.directories.output="$out/.pkg" >/dev/null)
+  step "electron-builder" bash -c "cd '$src/apps/desktop' && npx electron-builder --linux deb AppImage --publish never -c.directories.output='$out/.pkg'"
   mkdir -p "$out/linux-packages"
   cp "$out"/.pkg/*.deb "$out"/.pkg/*.AppImage "$out/linux-packages/"
   rm -rf "$out/.appimage-tools"

@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
@@ -116,6 +117,9 @@ const server = createServer(async (request, response) => {
 await new Promise((resolve) => server.listen(8799, "127.0.0.1", resolve));
 
 const work = await mkdtemp(join(tmpdir(), "qalaa-desktop-e2e-"));
+// Removed however the run ends: each run's folder is over 100 MB, and the junk check's temp-files
+// walk (the system temp folder) grew with every run left behind.
+process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 const profile = join(work, "profile");
 const downloads = join(work, "Downloads");
 const files = join(work, "files");
@@ -165,7 +169,8 @@ await writeFile(join(files, "sample.bin"), SAMPLE);
 await writeFile(join(files, "notes.txt"), "Shopping list: milk, bread, eggs");
 await writeFile(join(files, "invoice.pdf"), Buffer.concat([Buffer.from("MZ"), Buffer.alloc(300)]));
 
-// Removable drives appear as folders here; the app's own temp folder is sandboxed for the junk cleaner.
+// Removable drives appear as folders here; the app's own temp folder (its TMPDIR) is sandboxed for the
+// junk cleaner, so the temp-files walk never covers the system /tmp, however busy that is.
 const drives = join(work, "drives");
 const appTemp = join(work, "tmp");
 await mkdir(drives);
@@ -180,7 +185,7 @@ await mkdir(join(home, ".local", "bin"), { recursive: true });
 const app = await electron.launch({
   executablePath: require("electron"),
   args: [join(root, "dist", "main.js"), "--no-sandbox"],
-  env: { ...process.env, HOME: home, SENTINEL_DESKTOP_PROFILE: profile, SENTINEL_DESKTOP_HOME: files, QALAA_EXPORT_DIR: exports, QALAA_TEST_REMOVABLE_ROOT: drives, QALAA_TEST_NETWORK_HOST: "127.0.0.1", XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"), XDG_DATA_HOME: join(home, ".local", "share") },
+  env: { ...process.env, HOME: home, TMPDIR: appTemp, SENTINEL_DESKTOP_PROFILE: profile, SENTINEL_DESKTOP_HOME: files, QALAA_EXPORT_DIR: exports, QALAA_TEST_REMOVABLE_ROOT: drives, QALAA_TEST_NETWORK_HOST: "127.0.0.1", XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"), XDG_DATA_HOME: join(home, ".local", "share") },
 });
 app.process().stderr?.on("data", (chunk) => { if (process.env.E2E_DEBUG) process.stderr.write(`[app] ${chunk}`); });
 const page = await app.firstWindow();
@@ -642,7 +647,15 @@ await writeFile(join(thumbs, "old.png"), Buffer.alloc(4096, 1));
 const lastWeek = new Date(Date.now() - 7 * 86_400_000);
 await utimes(join(thumbs, "old.png"), lastWeek, lastWeek);
 await page.click("#junk-measure");
-await page.waitForSelector('[data-junk="thumbnails"]');
+try {
+  await page.waitForSelector('[data-junk="thumbnails"]');
+} catch (error) {
+  const text = await page.evaluate(() => document.body.innerText.slice(0, 3000));
+  const html = await page.evaluate(() => document.getElementById("junk-measure")?.outerHTML ?? "no #junk-measure");
+  console.error("DEBUG junk: button:", html);
+  console.error("DEBUG junk: page text:\n", text);
+  throw error;
+}
 for (const box of await page.locator("[data-junk]").all()) {
   if ((await box.getAttribute("data-junk")) === "thumbnails") await box.check(); else await box.uncheck();
 }

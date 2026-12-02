@@ -906,3 +906,150 @@ pub struct BrowsingStatus {
     pub extensions: Option<ExtensionsReport>,
     pub checking: bool,
 }
+
+/// A scan or backup schedule. Mirrors engine/schedule.ts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// "off", "daily" or "weekly".
+    pub frequency: String,
+    /// 0 = Sunday … 6 = Saturday (weekly schedules).
+    pub day: u8,
+    /// Local hour, 0–23.
+    pub hour: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardLinks {
+    pub vault: String,
+    pub groups: String,
+    pub breaches: String,
+    /// The public download page, where a newer version is installed from.
+    pub download: String,
+}
+
+/// Preferences and schedules (`settings.get`). Mirrors core/settings-service.ts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub version: String,
+    pub platform: String,
+    pub server_url: String,
+    pub cloud_lookup: bool,
+    pub use_clamav: bool,
+    /// "auto", "en" or "ar".
+    pub language: String,
+    /// "system", "light" or "dark".
+    pub theme: String,
+    pub device_name: String,
+    pub allow_remote: bool,
+    pub auto_update: bool,
+    pub scan_schedule: Schedule,
+    /// "quick" or "full".
+    pub scheduled_scan_kind: String,
+    pub backup_schedule: Schedule,
+    pub backup_keep: u32,
+    pub next_scan: Option<String>,
+    pub next_backup: Option<String>,
+    pub last_scheduled_scan: Option<String>,
+    /// https links into the web dashboard; `None` when the server isn't on https.
+    pub web: Option<DashboardLinks>,
+}
+
+/// The linked Qalaa account (`account.get`). Mirrors core/account-service.ts; never holds the token.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStatus {
+    pub linked: bool,
+    pub email: Option<String>,
+    pub server: Option<String>,
+    /// Whether this host runs the remote-scan agent.
+    pub remote_agent: bool,
+    pub allow_remote: bool,
+    pub last_contact: Option<String>,
+    pub last_error: Option<String>,
+}
+
+/// engine/updates.ts UpdateState, flattened: `state` names the variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateState {
+    /// "idle", "checking", "none", "available", "downloading", "ready", "manual" or "error".
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<f64>,
+    /// For "manual": "download" (install from the release page) or "development".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `updates.get`. Mirrors core/update-service.ts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus {
+    pub version: String,
+    pub auto_update: bool,
+    pub update: UpdateState,
+    /// A verified update is downloaded and can be installed now.
+    pub can_install: bool,
+    /// This host installs updates itself (false: it only reports them).
+    pub installs: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupProgress {
+    pub files: u64,
+    pub bytes: u64,
+    pub current: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastBackup {
+    pub at: String,
+    pub file: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub name: String,
+    pub bytes: u64,
+    pub modified: String,
+}
+
+/// Encrypted backups (`backup.get`). Mirrors core/backup-service.ts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupStatus {
+    pub folders: Vec<String>,
+    pub destination: Option<String>,
+    pub has_password: bool,
+    /// The password is in the system keychain (false: this session only).
+    pub keychain: bool,
+    pub running: bool,
+    pub progress: Option<BackupProgress>,
+    pub last_backup: Option<LastBackup>,
+    pub last_error: Option<String>,
+    pub keep: u32,
+    /// Backups in the destination, newest first.
+    pub backups: Vec<BackupFile>,
+}
+
+/// The result of `backup.verify` or `backup.restore`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSummary {
+    pub files: u64,
+    pub bytes: u64,
+    pub created: String,
+    pub skipped_in_backup: u64,
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_to: Option<String>,
+}

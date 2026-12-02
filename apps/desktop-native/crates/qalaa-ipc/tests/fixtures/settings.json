@@ -1,0 +1,84 @@
+{
+  "settings": {
+    "version": "1.4.0",
+    "platform": "linux",
+    "serverUrl": "https://qalaa.example",
+    "cloudLookup": false,
+    "useClamav": true,
+    "language": "auto",
+    "theme": "system",
+    "deviceName": "test",
+    "allowRemote": false,
+    "autoUpdate": true,
+    "scanSchedule": {
+      "frequency": "weekly",
+      "day": 0,
+      "hour": 12
+    },
+    "scheduledScanKind": "quick",
+    "backupSchedule": {
+      "frequency": "daily",
+      "day": 0,
+      "hour": 20
+    },
+    "backupKeep": 5,
+    "nextScan": "2026-12-06T12:00:00.000Z",
+    "nextBackup": "2026-11-30T20:00:00.000Z",
+    "lastScheduledScan": "2026-11-29T12:00:00.000Z",
+    "web": {
+      "vault": "https://qalaa.example/dashboard/passwords",
+      "groups": "https://qalaa.example/dashboard/groups",
+      "breaches": "https://qalaa.example/dashboard/breach",
+      "download": "https://qalaa.example/download"
+    }
+  },
+  "account": {
+    "linked": true,
+    "email": "me@example.com",
+    "server": "https://qalaa.example",
+    "remoteAgent": false,
+    "allowRemote": false,
+    "lastContact": null,
+    "lastError": null
+  },
+  "updates": {
+    "version": "1.4.0",
+    "autoUpdate": true,
+    "update": {
+      "state": "manual",
+      "version": "1.5.0",
+      "reason": "download"
+    },
+    "canInstall": false,
+    "installs": false
+  },
+  "backup": {
+    "folders": [
+      "/home/me/Documents"
+    ],
+    "destination": "/media/me/backup",
+    "hasPassword": true,
+    "keychain": true,
+    "running": true,
+    "progress": {
+      "files": 12,
+      "bytes": 4096,
+      "current": "Documents/report.pdf"
+    },
+    "lastBackup": {
+      "at": "2026-11-29T20:00:00.000Z",
+      "file": "/media/me/backup/Qalaa-backup-20261129-200000.sbk",
+      "files": 120,
+      "bytes": 52428800
+    },
+    "lastError": null,
+    "keep": 5,
+    "backups": [
+      {
+        "name": "Qalaa-backup-20261129-200000.sbk",
+        "bytes": 52430000,
+        "modified": "2026-11-29T20:01:00.000Z"
+      }
+    ]
+  }
+}

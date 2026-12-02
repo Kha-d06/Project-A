@@ -722,6 +722,95 @@ fn command_centre_interface() {
     qalaa_command::set_browsing(&app, &qalaa_command::view::browsing_view(&unlinked, brw_now, Lang::En));
     assert_eq!(labelled(&app, "Check history")[0].accessible_enabled(), Some(false));
 
+    // --- Settings: preferences, schedules, account, updates, backups and the website links.
+    let set_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/settings.json")).expect("settings fixture");
+    let mut set_data = qalaa_command::view::SettingsData {
+        settings: serde_json::from_value(set_json["settings"].clone()).expect("settings"),
+        account: serde_json::from_value(set_json["account"].clone()).expect("account"),
+        updates: serde_json::from_value(set_json["updates"].clone()).expect("updates"),
+        backup: serde_json::from_value(set_json["backup"].clone()).expect("backup"),
+    };
+    let set_now = parse_iso("2026-11-30T09:00:00Z").expect("time");
+    app.window().set_size(slint::LogicalSize::new(1100.0, 6000.0));
+    qalaa_command::set_settings(&app, &qalaa_command::view::settings_view(&set_data, set_now, Lang::En));
+    app.set_page("settings".into());
+    let set_calls = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    {
+        let calls = Rc::clone(&set_calls);
+        app.on_settings_action(move |action, arg| calls.borrow_mut().push((action.to_string(), arg.to_string())));
+    }
+    assert!(!labelled(&app, "Language").is_empty(), "combo box labelled");
+    assert!(!labelled(&app, "Appearance").is_empty(), "combo box labelled");
+    assert!(!labelled(&app, "Linked to me@example.com on https://qalaa.example").is_empty());
+    // Remote scans can't be switched on where the service doesn't run the remote agent.
+    assert_eq!(
+        labelled(&app, "Allow scans from my Qalaa account")[0].accessible_enabled(),
+        Some(false)
+    );
+    labelled(&app, "Look up each file's fingerprint on the server")[0].invoke_accessible_default_action();
+    labelled(&app, "Open the download page")[0].invoke_accessible_default_action();
+    assert!(labelled(&app, "Restart to update").is_empty(), "nothing verified to install");
+    labelled(&app, "Password vault")[0].invoke_accessible_default_action();
+    labelled(&app, "Breached-account check")[0].invoke_accessible_default_action();
+    // Unlinking is confirmed first.
+    labelled(&app, "Remove from account")[0].invoke_accessible_default_action();
+    assert!(set_calls.borrow().iter().all(|(a, _)| a != "unlink"), "not before confirming");
+    let confirm =
+        "Remove this computer from your Qalaa account? Scans can no longer be started from the website, and remote scans are switched off.";
+    assert_eq!(labelled(&app, confirm).len(), 2, "the question and its group");
+    labelled(&app, "Cancel")[0].invoke_accessible_default_action();
+    assert!(labelled(&app, confirm).is_empty());
+    labelled(&app, "Remove from account")[0].invoke_accessible_default_action();
+    labelled(&app, "Remove from account")[0].invoke_accessible_default_action();
+    // Backups: listed by name; checking needs the password, restoring a target too, and is confirmed.
+    let backup_name = "Qalaa-backup-20261129-200000.sbk";
+    assert_eq!(
+        labelled(&app, &format!("Check: {backup_name}"))[0].accessible_enabled(),
+        Some(false)
+    );
+    app.set_bak_open_password("correct horse battery".into());
+    labelled(&app, &format!("Check: {backup_name}"))[0].invoke_accessible_default_action();
+    assert_eq!(
+        labelled(&app, &format!("Restore: {backup_name}"))[0].accessible_enabled(),
+        Some(false)
+    );
+    app.set_bak_target_input("/home/me/Restored".into());
+    labelled(&app, &format!("Restore: {backup_name}"))[0].invoke_accessible_default_action();
+    assert!(set_calls.borrow().iter().all(|(a, _)| a != "restore"), "not before confirming");
+    labelled(&app, "Restore → /home/me/Restored")[0].invoke_accessible_default_action();
+    // A backup is running: "Back up now" waits.
+    assert_eq!(labelled(&app, "Back up now")[0].accessible_enabled(), Some(false));
+    app.set_bak_folder_input("/home/me/Pictures".into());
+    labelled(&app, "Add folder")[0].invoke_accessible_default_action();
+    labelled(&app, "Remove: /home/me/Documents")[0].invoke_accessible_default_action();
+    assert_eq!(
+        *set_calls.borrow(),
+        vec![
+            ("on".to_owned(), "cloudLookup".to_owned()),
+            ("open".to_owned(), "https://qalaa.example/download".to_owned()),
+            ("open".to_owned(), "https://qalaa.example/dashboard/passwords".to_owned()),
+            ("open".to_owned(), "https://qalaa.example/dashboard/breach".to_owned()),
+            ("unlink".to_owned(), String::new()),
+            ("verify".to_owned(), backup_name.to_owned()),
+            ("restore".to_owned(), backup_name.to_owned()),
+            ("folder-add".to_owned(), "/home/me/Pictures".to_owned()),
+            ("folder-remove".to_owned(), "/home/me/Documents".to_owned()),
+        ]
+    );
+    // Not linked, over http: a link form, and no website buttons.
+    set_data.account.linked = false;
+    set_data.settings.web = None;
+    set_data.backup.running = false;
+    qalaa_command::set_settings(&app, &qalaa_command::view::settings_view(&set_data, set_now, Lang::En));
+    assert!(labelled(&app, "Password vault").is_empty());
+    assert_eq!(labelled(&app, "Link")[0].accessible_enabled(), Some(false));
+    app.set_acct_code_input("ABCD-1234".into());
+    labelled(&app, "Link")[0].invoke_accessible_default_action();
+    assert_eq!(labelled(&app, "Back up now")[0].accessible_enabled(), Some(true));
+    assert_eq!(set_calls.borrow().last().map(|c| c.0.as_str()), Some("link"));
+    app.window().set_size(slint::LogicalSize::new(1100.0, 2400.0));
+
     // --- About carries the Slint credit the royalty-free licence requires.
     app.set_page("about".into());
     assert!(ElementHandle::find_by_element_type_name(&app, "AboutSlint").count() >= 1);
@@ -738,4 +827,8 @@ fn command_centre_interface() {
     assert!(!labelled(&arabic, "فحص").is_empty());
     assert!(!labelled(&arabic, "الحجر").is_empty());
     assert!(!labelled(&arabic, "الشبكة المنزلية").is_empty());
+    assert!(!labelled(&arabic, "الإعدادات").is_empty());
+    arabic.set_page("settings".into());
+    assert!(!labelled(&arabic, "اللغة").is_empty(), "combo box labelled");
+    assert!(!labelled(&arabic, "المظهر").is_empty(), "combo box labelled");
 }

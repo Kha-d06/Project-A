@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createHandlers, toggleChanges } from "../src/core/handlers";
 import { type HomeInput, buildHome } from "../src/core/home";
 import { ipcPaths } from "../src/core/paths";
-import { IpcError, parseRequest } from "../src/core/protocol";
+import { IpcError, METHOD_NAME, parseRequest } from "../src/core/protocol";
 import { type IpcServer, assertPrivateDir, startIpcServer } from "../src/core/server";
 import { createDaemonHost } from "../src/daemon";
 
@@ -65,6 +65,16 @@ describe("protocol and handlers", () => {
   it("parses requests strictly", () => {
     expect(parseRequest('{"id":3,"method":"home.get"}')).toEqual({ id: 3, method: "home.get", params: undefined });
     for (const bad of ["nope", "[]", '{"method":"home.get"}', '{"id":1,"method":"Home Get!"}']) expect(() => parseRequest(bad)).toThrow(IpcError);
+  });
+
+  it("every method the service serves can be named in a request", () => {
+    // Before this check, names with an underscore ("backup.set_destination") were refused as bad requests.
+    const host = { version: "t", homeInput: async () => base, updateToggles: async () => {}, quickScan: async () => ({ scanned: 0, malicious: 0, suspicious: 0 }), updateSignatures: async () => {} };
+    const names = Object.keys(createHandlers(host, () => {}));
+    expect(names.length).toBeGreaterThan(80);
+    for (const method of names) expect(METHOD_NAME.test(method), method).toBe(true);
+    expect(parseRequest('{"id":1,"method":"backup.set_destination"}').method).toBe("backup.set_destination");
+    for (const bad of ["__proto__", "_x", "Backup.run", "a", "x".repeat(42), "scan quick"]) expect(METHOD_NAME.test(bad), bad).toBe(false);
   });
 
   it("only Home toggles can change, only to booleans", () => {
@@ -181,6 +191,54 @@ describe.skipIf(process.platform === "win32")("daemon over a Unix socket", () =>
     client.end();
     stranger.end();
     wrong.end();
+  });
+
+  it("serves the Settings view's methods; protective changes need a verified caller", { timeout: 30_000 }, async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "qalaa-daemon-settings-"));
+    const folder = join(dataDir, "Documents");
+    await (await import("node:fs/promises")).mkdir(folder);
+    await writeFile(join(dataDir, "settings.json"), JSON.stringify({ serverUrl: "https://qalaa.example", language: "en" }));
+    const endpoint = join(dataDir, "d.sock");
+    const paths = { ...ipcPaths("linux", { QALAA_IPC_ENDPOINT: endpoint }, dataDir) };
+    let server: IpcServer | null = null;
+    const broadcast = (event: Parameters<IpcServer["broadcast"]>[0], payload: unknown) => server?.broadcast(event, payload);
+    const host = await createDaemonHost(dataDir, broadcast);
+    server = await startIpcServer(paths, createHandlers(host, broadcast), { version: host.version });
+    servers.push(server);
+    const client = await Client.connect(endpoint);
+    await client.call("hello", { token: (await readFile(paths.tokenFile, "utf8")).trim(), client: "test" });
+
+    const view = (await client.call("settings.get")).result as { language: string; web: { download: string } | null };
+    expect(view.language).toBe("en");
+    expect(view.web?.download).toBe("https://qalaa.example/download");
+    // Look-and-feel: any client that knows the token.
+    const changed = (await client.call("settings.update", { language: "ar", theme: "dark" })).result as { language: string; theme: string };
+    expect(changed).toMatchObject({ language: "ar", theme: "dark" });
+    expect(client.events.some((e) => e.event === "settings.changed")).toBe(true);
+    expect(JSON.parse(await readFile(join(dataDir, "settings.json"), "utf8")).theme).toBe("dark");
+    // Where data goes and what protects the computer: refused before the handler runs.
+    for (const [method, params] of [
+      ["settings.update", { serverUrl: "https://evil.example" }],
+      ["settings.update", { theme: "light", allowRemote: true }],
+      ["account.link", { code: "ABCD-1234" }],
+      ["account.unlink", {}],
+      ["backup.set_destination", { path: folder }],
+      ["backup.set_password", { password: "a long enough password" }],
+      ["backup.restore", { file: "Qalaa-backup-20260101-000000.sbk", password: "x", target: folder }],
+    ] as const) {
+      expect((await client.call(method, params)).error, method).toMatchObject({ code: "caller_unverified" });
+    }
+    expect(JSON.parse(await readFile(join(dataDir, "settings.json"), "utf8")).serverUrl).toBe("https://qalaa.example");
+
+    expect((await client.call("account.get")).result).toMatchObject({ linked: false, remoteAgent: false });
+    // The background service only reports updates; it never installs one.
+    expect((await client.call("updates.get")).result).toMatchObject({ installs: false, canInstall: false });
+    expect((await client.call("updates.install")).error).toMatchObject({ code: "not_ready" });
+    const backup = (await client.call("backup.add_folder", { path: folder })).result as { folders: string[]; hasPassword: boolean };
+    expect(backup.folders).toEqual([folder]);
+    expect((await client.call("backup.run")).error).toMatchObject({ code: "not_set_up" });
+    expect((await client.call("backup.verify", { file: "../../etc/passwd", password: "x" })).error).toMatchObject({ code: "bad_params" });
+    client.end();
   });
 });
 

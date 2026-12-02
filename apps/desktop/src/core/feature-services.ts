@@ -28,6 +28,13 @@ import { type Keychain, systemKeychain } from "./keychain";
 import { MailService } from "./mail-service";
 import { PostureService } from "./posture-service";
 import { type PrivacyDeps, PrivacyService } from "./privacy-service";
+import { type AccountDeps, AccountService } from "./account-service";
+import { BackupService } from "./backup-service";
+import { ScheduleService } from "./schedule-service";
+import { SettingsService } from "./settings-service";
+import { type Updater, UpdateService } from "./update-service";
+import { createBackup, pruneBackups, readBackup } from "../engine/backup";
+import { register, saveAccount, unlinkSelf } from "../engine/account";
 
 /** A command run with administrator rights (pkexec on Linux). */
 export type Elevate = (command: { command: string; args: string[] }) => Promise<void>;
@@ -46,6 +53,8 @@ export interface FeatureEnv {
   language: () => "en" | "ar";
   /** Defaults to the system keychain (core/keychain.ts). */
   keychain?: Keychain;
+  /** This app's version (Settings, account linking, update checks). */
+  version?: string;
 }
 
 /**
@@ -150,5 +159,69 @@ export function createBrowsingService(env: FeatureEnv): BrowsingService {
     checkHistory: (list, days) => checkHistory(list, days),
     extensions: () => browserExtensions(),
     emit: env.emit,
+  });
+}
+
+// --- Settings, account, updates, backups, schedules (Batch 3, view 10) ---------------
+
+export function createSettingsService(env: FeatureEnv, changed?: (changes: Partial<DesktopSettings>) => void): SettingsService {
+  return new SettingsService({ version: env.version ?? "0.0.0", platform: env.platform, settings: env.settings, save: env.saveSettings, changed });
+}
+
+const platformName = (platform: NodeJS.Platform): "windows" | "macos" | "linux" => (platform === "win32" ? "windows" : platform === "darwin" ? "macos" : "linux");
+
+export async function createAccountService(env: FeatureEnv, hooks: Pick<AccountDeps, "linked" | "unlinked" | "agent"> = {}): Promise<AccountService> {
+  const file = join(env.dataDir, "account.json");
+  const service = new AccountService({
+    load: () => loadAccount(file),
+    save: (account) => saveAccount(file, account),
+    register: (code) => register(env.settings().serverUrl, code, env.settings().deviceName, platformName(env.platform), env.version ?? "0.0.0"),
+    unlinkRemote: (account) => unlinkSelf(account),
+    allowRemote: () => env.settings().allowRemote,
+    disallowRemote: () => env.saveSettings({ allowRemote: false }),
+    ...hooks,
+  });
+  await service.load();
+  return service;
+}
+
+export function createUpdateService(env: FeatureEnv, updater: Updater): UpdateService {
+  return new UpdateService({ version: env.version ?? "0.0.0", updater, autoUpdate: () => env.settings().autoUpdate });
+}
+
+export async function createBackupService(env: FeatureEnv, emit: (event: "backup.progress", payload: unknown) => void): Promise<BackupService> {
+  const service = new BackupService({
+    platform: env.platform,
+    settings: env.settings,
+    save: env.saveSettings,
+    keychain: mailKeychain(env),
+    create: (folders, destination, password, onProgress) => createBackup(folders, destination, password, onProgress),
+    prune: (destination, keep) => pruneBackups(destination, keep),
+    read: (file, password, target, onProgress) => readBackup(file, password, target, onProgress),
+    emit,
+  });
+  await service.load();
+  return service;
+}
+
+export function createScheduleService(
+  env: FeatureEnv,
+  host: {
+    silent: () => boolean;
+    scanning: () => boolean;
+    scan: (kind: DesktopSettings["scheduledScanKind"]) => Promise<{ scanned: number; malicious: number; suspicious: number }>;
+    backups: BackupService;
+    emit: ConstructorParameters<typeof ScheduleService>[0]["emit"];
+  },
+): ScheduleService {
+  return new ScheduleService({
+    settings: env.settings,
+    save: env.saveSettings,
+    silent: host.silent,
+    scanning: host.scanning,
+    scan: host.scan,
+    backupRunning: () => host.backups.isRunning(),
+    backup: () => host.backups.run(),
+    emit: host.emit,
   });
 }

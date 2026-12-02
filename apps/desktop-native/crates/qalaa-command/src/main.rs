@@ -11,11 +11,13 @@ use qalaa_command::view::{
     filter_palette, home_view, inspector_text, mail_view, network_progress_text, network_view, palette_entries, ports_view, posture_view,
     privacy_view, progress_text, protection_view, quarantine_view, scan_view, system_view, vpn_view, PaletteEntry,
 };
+use qalaa_command::view::{backup_progress_text, backup_result_text, schedule_params, settings_change, settings_view, SettingsData};
 use qalaa_command::{
     apply_home, now_secs, set_behaviour, set_brokers, set_browsing, set_credentials, set_deep, set_language, set_mail, set_network,
     set_offline, set_palette, set_ports, set_posture, set_privacy, set_protection, set_protection_system, set_quarantine, set_sandbox,
-    set_scan, set_vpn, App,
+    set_scan, set_settings, set_vpn, App,
 };
+use qalaa_ipc::{AccountStatus, BackupProgress, BackupStatus, SettingsView, UpdateStatus};
 use qalaa_ipc::{
     BehaviourStatus, BrokerStatus, BrowsingStatus, Client, CredentialChecks, CredentialStatus, DeepCheck, HomeModel, IpcError,
     ListenerStatus, MailStatus, Message, NetworkStatus, PostureStatus, PrivacyStatus, ProtectionStatus, QuarantineItem, QuarantineList,
@@ -28,10 +30,19 @@ use slint::ComponentHandle;
 type Shared<T> = Arc<Mutex<T>>;
 
 struct State {
-    lang: Lang,
+    /// Changes when the language is chosen on the Settings page.
+    lang: Mutex<Lang>,
+    /// From `--lang`, `QALAA_LANG` or the system: used while the setting is "same as the system".
+    system: Lang,
     client: Shared<Option<Client<Stream>>>,
     home: Shared<Option<HomeModel>>,
     palette: Shared<Vec<PaletteEntry>>,
+}
+
+impl State {
+    fn lang(&self) -> Lang {
+        self.lang.lock().map_or(Lang::En, |l| *l)
+    }
 }
 
 fn connect() -> Result<Client<Stream>, IpcError> {
@@ -60,7 +71,7 @@ fn call(app: &App, state: &Arc<State>, method: &'static str, params: Option<serd
             client.call_raw(method, params).map_err(|e| e.to_string())?;
             client.call::<HomeModel>("home.get", None).map_err(|e| e.to_string())
         })();
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_busy(false);
             match result {
@@ -93,7 +104,7 @@ fn on_client<T: Send + 'static>(
             let client = guard.as_mut().ok_or_else(|| "not connected".to_owned())?;
             work(client).map_err(|e| e.to_string())
         })();
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_busy(false);
             match result {
@@ -125,7 +136,7 @@ fn run_scan(app: &App, state: &Arc<State>, method: &'static str, params: Option<
     let weak = app.as_weak();
     let state = Arc::clone(state);
     app.set_scanning(true);
-    app.set_scan_summary(progress_text(0, 0, state.lang).into());
+    app.set_scan_summary(progress_text(0, 0, state.lang()).into());
     thread::spawn(move || {
         let result = connect().and_then(|mut c| c.call_raw(method, params)).map_err(|e| e.to_string());
         let _ = weak.upgrade_in_event_loop(move |app| {
@@ -187,7 +198,7 @@ fn network_long<T: Send + 'static>(
     app.set_net_scanning(true);
     thread::spawn(move || {
         let result = connect().and_then(|mut c| work(&mut c)).map_err(|e| e.to_string());
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_net_scanning(false);
             match result {
@@ -226,7 +237,7 @@ fn edited(model: slint::ModelRc<slint::SharedString>, item: &str, add: bool) -> 
 fn posture(app: &App, state: &Arc<State>, method: &'static str, params: Option<serde_json::Value>) {
     if method == "posture.check" {
         let weak = app.as_weak();
-        let lang = state.lang;
+        let lang = state.lang();
         app.set_pos_checking(true);
         thread::spawn(move || {
             let result = connect()
@@ -269,7 +280,7 @@ fn privacy(app: &App, state: &Arc<State>, method: &'static str, params: Option<s
 fn mail(app: &App, state: &Arc<State>, method: &'static str, params: Option<serde_json::Value>) {
     if method == "mail.connect" || method == "mail.check" {
         let weak = app.as_weak();
-        let lang = state.lang;
+        let lang = state.lang();
         app.set_mail_checking(true);
         thread::spawn(move || {
             let result = connect()
@@ -309,7 +320,7 @@ fn browsing(app: &App, state: &Arc<State>, method: &'static str, params: Option<
         return;
     }
     let weak = app.as_weak();
-    let lang = state.lang;
+    let lang = state.lang();
     app.set_brw_checking(true);
     thread::spawn(move || {
         let result = connect()
@@ -349,7 +360,7 @@ fn ports(app: &App, state: &Arc<State>, method: &'static str, params: Option<ser
             let home = client.call::<HomeModel>("home.get", None).ok();
             Ok::<_, String>((status, home))
         })();
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_busy(false);
             match result {
@@ -380,7 +391,7 @@ fn behaviour(app: &App, state: &Arc<State>, method: String, params: Option<serde
             let client = guard.as_mut().ok_or_else(|| "not connected".to_owned())?;
             client.call::<BehaviourStatus>(&method, params).map_err(|e| e.to_string())
         })();
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_busy(false);
             match result {
@@ -411,7 +422,7 @@ fn sandbox(app: &App, state: &Arc<State>, path: Option<String>) {
             }
             client.call::<SandboxList>("sandbox.list", None).map_err(|e| e.to_string())
         })();
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_busy(false);
             match result {
@@ -438,7 +449,7 @@ fn credentials(app: &App, state: &Arc<State>, method: String, params: Option<ser
             let home = client.call::<HomeModel>("home.get", None).ok();
             Ok::<_, String>((status, home))
         })();
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_busy(false);
             match result {
@@ -470,7 +481,7 @@ fn brokers(app: &App, state: &Arc<State>, method: &'static str, params: Option<s
             let client = guard.as_mut().ok_or_else(|| "not connected".to_owned())?;
             client.call::<BrokerStatus>(method, params).map_err(|e| e.to_string())
         })();
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_busy(false);
             match result {
@@ -482,6 +493,178 @@ fn brokers(app: &App, state: &Arc<State>, method: &'static str, params: Option<s
             }
         });
     });
+}
+
+/// The Settings page's four replies.
+fn settings_data(c: &mut Client<Stream>) -> Result<SettingsData, IpcError> {
+    Ok(SettingsData {
+        settings: c.call::<SettingsView>("settings.get", None)?,
+        account: c.call::<AccountStatus>("account.get", None)?,
+        updates: c.call::<UpdateStatus>("updates.get", None)?,
+        backup: c.call::<BackupStatus>("backup.get", None)?,
+    })
+}
+
+/// Follows the language setting: English, Arabic, or the system's ("auto"). Relabels the
+/// window and redraws Home in the new language.
+fn apply_language(app: &App, state: &Arc<State>, setting: &str) {
+    let wanted = match setting {
+        "en" => Lang::En,
+        "ar" => Lang::Ar,
+        _ => state.system,
+    };
+    if wanted == state.lang() {
+        return;
+    }
+    if let Ok(mut lang) = state.lang.lock() {
+        *lang = wanted;
+    }
+    set_language(app, wanted);
+    let home = state.home.lock().ok().and_then(|h| h.clone());
+    if let Some(model) = home {
+        show(app, wanted, &model, &state.palette);
+    }
+}
+
+fn show_settings(app: &App, state: &Arc<State>, data: &SettingsData) {
+    apply_language(app, state, &data.settings.language);
+    set_settings(app, &settings_view(data, now_secs(), state.lang()));
+}
+
+fn settings_page(app: &App, state: &Arc<State>) {
+    let shared = Arc::clone(state);
+    on_client(app, state, settings_data, move |app, _, data| show_settings(app, &shared, &data));
+}
+
+/// Calls a Settings method, then redraws the page. Linking, checking for updates and the backup
+/// methods wait on the network or the disk, so they get their own connection and leave the rest of
+/// the window usable; a backup shows its progress instead of the busy state.
+fn settings_call(app: &App, state: &Arc<State>, method: &'static str, params: Option<serde_json::Value>, after: fn(&App)) {
+    let long = matches!(
+        method,
+        "account.link" | "account.unlink" | "updates.check" | "backup.run" | "backup.verify" | "backup.restore"
+    );
+    if !long {
+        let shared = Arc::clone(state);
+        on_client(
+            app,
+            state,
+            move |c| {
+                c.call_raw(method, params)?;
+                settings_data(c)
+            },
+            move |app, _, data| {
+                after(app);
+                show_settings(app, &shared, &data);
+            },
+        );
+        return;
+    }
+    let weak = app.as_weak();
+    let state = Arc::clone(state);
+    if method == "backup.run" {
+        app.set_bak_running(true);
+        app.set_bak_state(backup_progress_text(None, state.lang()).into());
+    } else {
+        app.set_busy(true);
+    }
+    thread::spawn(move || {
+        let result = connect()
+            .and_then(|mut c| {
+                let reply = c.call_raw(method, params)?;
+                Ok((reply, settings_data(&mut c)?))
+            })
+            .map_err(|e| e.to_string());
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            app.set_busy(false);
+            match result {
+                Ok((reply, data)) => {
+                    after(&app);
+                    show_settings(&app, &state, &data);
+                    let note = backup_result_text(method, &reply, now_secs(), state.lang()).unwrap_or_default();
+                    app.set_notice(note.into());
+                }
+                Err(message) => {
+                    app.set_notice(message.into());
+                    // Redraw from the service, so the page doesn't keep showing "backing up…".
+                    settings_page(&app, &state);
+                }
+            }
+        });
+    });
+}
+
+fn settings_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
+    let update = |params: serde_json::Value| settings_call(app, state, "settings.update", Some(params), |_| {});
+    let index = match action {
+        "language" => app.get_set_lang_index(),
+        "theme" => app.get_set_theme_index(),
+        "scan-kind" => app.get_set_scan_kind(),
+        _ => 0,
+    };
+    let text = match action {
+        "device-name" => app.get_set_device_input().to_string(),
+        "server" => app.get_set_server_input().to_string(),
+        "keep" => app.get_set_keep_input().to_string(),
+        _ => String::new(),
+    };
+    if let Some(change) = settings_change(action, index, &text) {
+        update(change);
+        return;
+    }
+    match action {
+        "keep" => app.set_notice(t(state.lang(), "set.keep").into()),
+        "on" | "off" => update(json!({ arg: action == "on" })),
+        "scan-schedule" => update(json!({
+            "scanSchedule": schedule_params(app.get_set_scan_freq(), app.get_set_scan_day(), app.get_set_scan_hour())
+        })),
+        "backup-schedule" => update(json!({
+            "backupSchedule": schedule_params(app.get_set_bak_freq(), app.get_set_bak_day(), app.get_set_bak_hour())
+        })),
+        "link" => {
+            let code = app.get_acct_code_input().trim().to_owned();
+            settings_call(app, state, "account.link", Some(json!({ "code": code })), |app| {
+                app.set_acct_code_input("".into())
+            });
+        }
+        "unlink" => settings_call(app, state, "account.unlink", None, |_| {}),
+        "update-check" => settings_call(app, state, "updates.check", None, |_| {}),
+        "update-install" => settings_call(app, state, "updates.install", None, |_| {}),
+        "open" => open_in_browser(arg),
+        "folder-add" => settings_call(app, state, "backup.add_folder", Some(json!({ "path": arg })), |app| {
+            app.set_bak_folder_input("".into());
+        }),
+        "folder-remove" => settings_call(app, state, "backup.remove_folder", Some(json!({ "path": arg })), |_| {}),
+        "destination" => settings_call(app, state, "backup.set_destination", Some(json!({ "path": arg })), |app| {
+            app.set_bak_dest_input("".into());
+        }),
+        "password" => {
+            let password = app.get_bak_password_input().to_string();
+            // Not kept in the window, whatever the answer.
+            app.set_bak_password_input("".into());
+            settings_call(app, state, "backup.set_password", Some(json!({ "password": password })), |_| {});
+        }
+        "backup-run" => settings_call(app, state, "backup.run", None, |_| {}),
+        "verify" => {
+            let password = app.get_bak_open_password().to_string();
+            settings_call(
+                app,
+                state,
+                "backup.verify",
+                Some(json!({ "file": arg, "password": password })),
+                |_| {},
+            );
+        }
+        "restore" => {
+            let params =
+                json!({ "file": arg, "password": app.get_bak_open_password().as_str(), "target": app.get_bak_target_input().trim() });
+            settings_call(app, state, "backup.restore", Some(params), |app| {
+                app.set_bak_open_password("".into());
+                app.set_bak_target_input("".into());
+            });
+        }
+        _ => {}
+    }
 }
 
 /// Hands an https opt-out page to the system's browser.
@@ -518,7 +701,7 @@ fn new_alias(app: &App, state: &Arc<State>) {
                 .call_raw("aliases.create", Some(json!({ "copy": true })))
                 .map_err(|e| e.to_string())
         })();
-        let lang = state.lang;
+        let lang = state.lang();
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_busy(false);
             match result {
@@ -576,7 +759,7 @@ fn listen(app: &App, state: &Arc<State>) {
                 if event.name == "scan.progress" {
                     let scanned = event.payload.get("scanned").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     let found = event.payload.get("found").and_then(serde_json::Value::as_u64).unwrap_or(0);
-                    let lang = state.lang;
+                    let lang = state.lang();
                     let _ = weak.upgrade_in_event_loop(move |app| {
                         app.set_scanning(true);
                         let n = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
@@ -624,6 +807,26 @@ fn listen(app: &App, state: &Arc<State>) {
                         }
                     });
                 }
+                if event.name == "backup.progress" {
+                    let progress = serde_json::from_value::<Option<BackupProgress>>(event.payload.clone())
+                        .ok()
+                        .flatten();
+                    let lang = state.lang();
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        if app.get_page() == "settings" && app.get_bak_running() {
+                            app.set_bak_state(backup_progress_text(progress.as_ref(), lang).into());
+                        }
+                    });
+                    continue;
+                }
+                if event.name == "settings.changed" || event.name == "schedule.ran" {
+                    let _ = weak.upgrade_in_event_loop(|app| {
+                        if app.get_page() == "settings" {
+                            app.invoke_page_changed("settings".into());
+                        }
+                    });
+                    continue;
+                }
                 if event.name == "network.progress" {
                     let n = |key: &str| {
                         u32::try_from(event.payload.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0)).unwrap_or(u32::MAX)
@@ -635,7 +838,7 @@ fn listen(app: &App, state: &Arc<State>) {
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("sweep")
                         .to_owned();
-                    let lang = state.lang;
+                    let lang = state.lang();
                     let _ = weak.upgrade_in_event_loop(move |app| {
                         app.set_net_scanning(true);
                         app.set_net_summary(network_progress_text(done, total, &phase, lang).into());
@@ -669,7 +872,7 @@ fn listen(app: &App, state: &Arc<State>) {
                 };
                 let state = Arc::clone(&state);
                 let _ = weak.upgrade_in_event_loop(move |app| {
-                    show(&app, state.lang, &model, &state.palette);
+                    show(&app, state.lang(), &model, &state.palette);
                     if let Ok(mut home) = state.home.lock() {
                         *home = Some(model);
                     }
@@ -682,8 +885,13 @@ fn listen(app: &App, state: &Arc<State>) {
 
 fn start(app: &App, state: &Arc<State>) {
     match connect().and_then(|mut client| client.call::<HomeModel>("home.get", None).map(|home| (client, home))) {
-        Ok((client, model)) => {
-            show(app, state.lang, &model, &state.palette);
+        Ok((mut client, model)) => {
+            // The saved language and appearance (an older service without settings.get keeps the defaults).
+            if let Ok(settings) = client.call::<SettingsView>("settings.get", None) {
+                apply_language(app, state, &settings.language);
+                app.set_theme_pref(settings.theme.into());
+            }
+            show(app, state.lang(), &model, &state.palette);
             if let Ok(mut c) = state.client.lock() {
                 *c = Some(client);
             }
@@ -705,7 +913,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let app = App::new()?;
     set_language(&app, lang);
     let state = Arc::new(State {
-        lang,
+        lang: Mutex::new(lang),
+        system: lang,
         client: Arc::default(),
         home: Arc::default(),
         palette: Arc::default(),
@@ -812,7 +1021,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     app.set_page("brokers".into());
                 }
                 // Views not yet rebuilt natively live in the classic app.
-                _ => app.set_notice(t(state.lang, "classic").into()),
+                _ => app.set_notice(t(state.lang(), "classic").into()),
             }
         });
     }
@@ -821,7 +1030,7 @@ fn main() -> Result<(), slint::PlatformError> {
         app.on_palette_filter(move |query| {
             if let (Some(app), Ok(entries)) = (weak.upgrade(), state.palette.lock()) {
                 let base = if entries.is_empty() {
-                    palette_entries(None, state.lang)
+                    palette_entries(None, state.lang())
                 } else {
                     entries.clone()
                 };
@@ -847,6 +1056,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 "page.mail" => app.set_page("mail".into()),
                 "page.browsing" => app.set_page("browsing".into()),
                 "page.about" => app.set_page("about".into()),
+                "page.settings" => app.set_page("settings".into()),
                 "page.ports" => app.set_page("ports".into()),
                 "page.credentials" => app.set_page("credentials".into()),
                 "page.brokers" => app.set_page("brokers".into()),
@@ -871,7 +1081,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Clipboard countdown: a one-second timer that runs only while a secret is armed.
     {
         let countdown = std::rc::Rc::new(slint::Timer::default());
-        let (weak, lang) = (app.as_weak(), state.lang);
+        let (weak, clip_state) = (app.as_weak(), Arc::clone(&state));
         app.on_clip_event(move |kind, remaining_ms| {
             let Some(app) = weak.upgrade() else { return };
             countdown.stop();
@@ -881,6 +1091,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::try_from(remaining_ms).unwrap_or(0));
             let kind = kind.to_string();
+            let lang = clip_state.lang();
             app.set_clip_text(clipboard_text(&kind, u64::try_from(remaining_ms).unwrap_or(0), lang).into());
             let inner = weak.clone();
             countdown.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), move || {
@@ -924,6 +1135,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 "privacy" => privacy(&app, &state, "privacy.get", None),
                 "mail" => mail(&app, &state, "mail.get", None),
                 "browsing" => browsing(&app, &state, "browsing.get", None),
+                "settings" => settings_page(&app, &state),
                 // Shows what's known at once, then runs a fresh check.
                 "posture" => {
                     posture(&app, &state, "posture.get", None);
@@ -1035,7 +1247,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let client = guard.as_mut().ok_or_else(|| "not connected".to_owned())?;
                     client.call_raw("brokers.template", Some(params)).map_err(|e| e.to_string())
                 })();
-                let lang = state.lang;
+                let lang = state.lang();
                 let _ = weak.upgrade_in_event_loop(move |app| match result {
                     Ok(_) => app.set_notice(t(lang, "brokers.letter_copied").into()),
                     Err(message) => app.set_notice(message.into()),
@@ -1136,7 +1348,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 },
                 move |app, lang, status| {
                     set_scan(app, &scan_view(&status, now_secs(), lang));
-                    app.set_notice(t(after.lang, "quar.added").into());
+                    app.set_notice(t(after.lang(), "quar.added").into());
                 },
             );
         });
@@ -1428,6 +1640,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 "brokers" => app.set_page("brokers".into()),
                 "open" => open_in_browser(value.as_str()),
                 _ => {}
+            }
+        });
+    }
+
+    // --- Settings ---------------------------------------------------------------------------
+    {
+        let (weak, state) = (app.as_weak(), Arc::clone(&state));
+        app.on_settings_action(move |action, arg| {
+            if let Some(app) = weak.upgrade() {
+                settings_action(&app, &state, action.as_str(), arg.as_str());
             }
         });
     }

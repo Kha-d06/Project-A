@@ -212,3 +212,55 @@ fn decodes_the_browsing_fixture_written_by_the_typescript_tests() {
     assert_eq!(status.extensions.as_ref().map(|e| e.items[0].risk.as_str()), Some("high"));
     assert_eq!(serde_json::to_value(&status).expect("encodes"), json["status"]);
 }
+
+#[test]
+fn decodes_the_settings_fixture_written_by_the_typescript_tests() {
+    use qalaa_ipc::{AccountStatus, BackupStatus, SettingsView, UpdateStatus};
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/settings.json")).expect("json");
+    let settings: SettingsView = serde_json::from_value(json["settings"].clone()).expect("settings decode");
+    assert_eq!(settings.scan_schedule.frequency, "weekly");
+    assert_eq!(settings.backup_schedule.hour, 20);
+    assert_eq!(
+        settings.web.as_ref().map(|w| w.breaches.as_str()),
+        Some("https://qalaa.example/dashboard/breach")
+    );
+    let account: AccountStatus = serde_json::from_value(json["account"].clone()).expect("account decodes");
+    assert!(account.linked && !account.remote_agent);
+    assert_eq!(account.email.as_deref(), Some("me@example.com"));
+    assert!(
+        !json["account"].to_string().contains("never-shown"),
+        "the token never reaches a client"
+    );
+    let updates: UpdateStatus = serde_json::from_value(json["updates"].clone()).expect("updates decode");
+    assert_eq!(updates.update.state, "manual");
+    assert_eq!(updates.update.reason.as_deref(), Some("download"));
+    assert!(!updates.installs);
+    let backup: BackupStatus = serde_json::from_value(json["backup"].clone()).expect("backup decodes");
+    assert_eq!(backup.backups[0].name, "Qalaa-backup-20261129-200000.sbk");
+    assert_eq!(backup.progress.as_ref().map(|p| p.files), Some(12));
+    assert_eq!(backup.last_backup.as_ref().map(|b| b.files), Some(120));
+    for (key, value) in [
+        ("settings", serde_json::to_value(&settings)),
+        ("account", serde_json::to_value(&account)),
+        ("updates", serde_json::to_value(&updates)),
+        ("backup", serde_json::to_value(&backup)),
+    ] {
+        assert_eq!(value.expect("encodes"), json[key], "{key} round-trips");
+    }
+}
+
+#[test]
+fn decodes_every_update_state() {
+    use qalaa_ipc::UpdateState;
+    for raw in [
+        r#"{"state":"idle"}"#,
+        r#"{"state":"none","checkedAt":"2026-01-01T00:00:00.000Z"}"#,
+        r#"{"state":"downloading","percent":42.5}"#,
+        r#"{"state":"ready","version":"2.0.0"}"#,
+        r#"{"state":"error","message":"offline"}"#,
+    ] {
+        let state: UpdateState = serde_json::from_str(raw).expect(raw);
+        let back: serde_json::Value = serde_json::to_value(&state).expect("encodes");
+        assert_eq!(back, serde_json::from_str::<serde_json::Value>(raw).expect("json"), "{raw}");
+    }
+}

@@ -18,7 +18,7 @@ use slint::{ModelRc, SharedString, VecModel};
 use crate::strings::{t, Lang};
 use crate::view::{
     BehaviourView, BrokerView, BrowsingPageView, CredentialView, HomeView, MailPageView, NetworkPageView, PaletteEntry, PortView,
-    PosturePageView, PrivacyPageView, ProtectionPageView, QuarantineView, SandboxView, ScanPageView, VpnPageView,
+    PosturePageView, PrivacyPageView, ProtectionPageView, QuarantineView, SandboxView, ScanPageView, SettingsPageView, VpnPageView,
 };
 
 pub fn labels(lang: Lang) -> Labels {
@@ -203,13 +203,154 @@ pub fn labels(lang: Lang) -> Labels {
         brw_clear: s("brw.clear"),
         brw_extensions: s("brw.extensions"),
         brw_check_extensions: s("brw.check_extensions"),
+        settings: s("nav.settings"),
     }
+}
+
+pub fn settings_labels(lang: Lang) -> SettingsLabels {
+    let s = |key: &str| SharedString::from(t(lang, key));
+    SettingsLabels {
+        title: s("set.title"),
+        general: s("set.general"),
+        language: s("set.language"),
+        theme: s("set.theme"),
+        device_name: s("set.device_name"),
+        server: s("set.server"),
+        save: s("set.save"),
+        protective_note: s("set.protective_note"),
+        schedules: s("set.schedules"),
+        scan_schedule: s("set.scan_schedule"),
+        backup_schedule: s("set.backup_schedule"),
+        hour: s("set.hour"),
+        keep: s("set.keep"),
+        silent_note: s("set.silent_note"),
+        web: s("set.web"),
+        web_intro: s("set.web_intro"),
+        web_vault: s("set.web_vault"),
+        web_groups: s("set.web_groups"),
+        web_breaches: s("set.web_breaches"),
+        acct_title: s("acct.title"),
+        acct_intro: s("acct.intro"),
+        acct_code: s("acct.code"),
+        acct_code_hint: s("acct.code_hint"),
+        acct_link: s("acct.link"),
+        acct_unlink: s("acct.unlink"),
+        acct_unlink_confirm: s("acct.unlink_confirm"),
+        cancel: s("acct.cancel"),
+        upd_title: s("upd.title"),
+        upd_check: s("upd.check"),
+        upd_install: s("upd.install"),
+        upd_download_page: s("upd.download_page"),
+        bak_title: s("bak.title"),
+        bak_intro: s("bak.intro"),
+        bak_folders: s("bak.folders"),
+        bak_folder_path: s("bak.folder_path"),
+        bak_add: s("bak.add"),
+        bak_remove: s("bak.remove"),
+        bak_destination: s("bak.destination"),
+        bak_no_destination: s("bak.no_destination"),
+        bak_set_destination: s("bak.set_destination"),
+        bak_password: s("bak.password"),
+        bak_password_hint: s("bak.password_hint"),
+        bak_save_password: s("bak.save_password"),
+        bak_run: s("bak.run"),
+        bak_list: s("bak.list"),
+        bak_none: s("bak.none"),
+        bak_open_password: s("bak.open_password"),
+        bak_verify: s("bak.verify"),
+        bak_restore: s("bak.restore"),
+        bak_restore_target: s("bak.restore_target"),
+        bak_restore_hint: s("bak.restore_hint"),
+    }
+}
+
+fn strings(items: Vec<String>) -> ModelRc<SharedString> {
+    let items: Vec<SharedString> = items.into_iter().map(SharedString::from).collect();
+    ModelRc::from(Rc::new(VecModel::from(items)))
+}
+
+/// The Settings page's words and choice lists, in the order the page's indexes use.
+fn set_settings_language(app: &App, lang: Lang) {
+    let keys = |keys: &[&str]| strings(keys.iter().map(|k| t(lang, k).to_owned()).collect());
+    app.set_set_labels(settings_labels(lang));
+    app.set_set_langs(keys(&["set.lang.auto", "set.lang.en", "set.lang.ar"]));
+    app.set_set_themes(keys(&["set.theme.system", "set.theme.light", "set.theme.dark"]));
+    app.set_set_freqs(keys(&["set.freq.off", "set.freq.daily", "set.freq.weekly"]));
+    app.set_set_days(keys(&[
+        "set.day.0",
+        "set.day.1",
+        "set.day.2",
+        "set.day.3",
+        "set.day.4",
+        "set.day.5",
+        "set.day.6",
+    ]));
+    app.set_set_kinds(keys(&["set.kind.quick", "set.kind.full"]));
+    app.set_set_hours(strings((0..24).map(|h| format!("{h:02}:00")).collect()));
+}
+
+pub fn set_settings(app: &App, view: &SettingsPageView) {
+    app.set_set_version(view.version.clone().into());
+    app.set_set_lang_index(view.language);
+    app.set_set_theme_index(view.theme_index);
+    app.set_theme_pref(view.theme.clone().into());
+    app.set_set_device_input(view.device_name.clone().into());
+    app.set_set_server_input(view.server_url.clone().into());
+    let toggles: Vec<ToggleRow> = view
+        .toggles
+        .iter()
+        .map(|t| ToggleRow {
+            key: t.key.clone().into(),
+            label: t.label.clone().into(),
+            hint: t.hint.clone().into(),
+            on: t.on,
+            available: t.available,
+        })
+        .collect();
+    app.set_set_toggles(ModelRc::from(Rc::new(VecModel::from(toggles))));
+    app.set_set_scan_freq(view.scan.frequency);
+    app.set_set_scan_day(view.scan.day);
+    app.set_set_scan_hour(view.scan.hour);
+    app.set_set_scan_kind(view.scan_kind);
+    app.set_set_scan_next(view.scan.next.clone().into());
+    app.set_set_bak_freq(view.backup_schedule.frequency);
+    app.set_set_bak_day(view.backup_schedule.day);
+    app.set_set_bak_hour(view.backup_schedule.hour);
+    app.set_set_bak_next(view.backup_schedule.next.clone().into());
+    app.set_set_keep_input(view.backup_keep.to_string().into());
+    app.set_acct_linked(view.linked);
+    app.set_acct_text(view.account.clone().into());
+    app.set_acct_detail(view.account_detail.clone().into());
+    app.set_upd_text(view.update_text.clone().into());
+    app.set_upd_can_install(view.can_install);
+    app.set_upd_can_check(view.can_check);
+    app.set_upd_download_url(view.download_url.clone().into());
+    app.set_web_vault_url(view.vault_url.clone().into());
+    app.set_web_groups_url(view.groups_url.clone().into());
+    app.set_web_breaches_url(view.breaches_url.clone().into());
+    app.set_web_note(view.web_note.clone().into());
+    app.set_bak_folders(strings(view.backup_folders.clone()));
+    app.set_bak_destination(view.backup_destination.clone().into());
+    app.set_bak_password_note(view.backup_password.clone().into());
+    app.set_bak_running(view.backup_running);
+    app.set_bak_state(view.backup_state.clone().into());
+    let rows: Vec<DeepRow> = view
+        .backups
+        .iter()
+        .map(|(title, detail)| DeepRow {
+            title: title.clone().into(),
+            detail: detail.clone().into(),
+        })
+        .collect();
+    app.set_bak_backups(ModelRc::from(Rc::new(VecModel::from(rows))));
+    app.set_bak_ready(view.backup_ready);
 }
 
 /// Sets language, direction and labels.
 pub fn set_language(app: &App, lang: Lang) {
     app.set_clip_clear_label(t(lang, "clip.clear").into());
     app.set_labels(labels(lang));
+    set_settings_language(app, lang);
     app.set_rtl(lang.rtl());
 }
 

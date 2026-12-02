@@ -34,6 +34,13 @@ const ALWAYS = new Set([
   "posture.startup_off",
   // Split tunnelling, "allow LAN" and trusted networks all loosen the VPN.
   "vpn.guard",
+  // Linking to an account lets that account start scans; unlinking drops the protection it gave.
+  "account.link",
+  "account.unlink",
+  // Where backups go, and writing restored files: a stranger could send them elsewhere.
+  "backup.set_destination",
+  "backup.restore",
+  "backup.set_password",
 ]);
 
 /** Switches: sensitive when they turn something off. */
@@ -56,9 +63,14 @@ function booleansIn(value: unknown, depth = 0): boolean[] {
   return Object.values(value as Record<string, unknown>).flatMap((v) => booleansIn(v, depth + 1));
 }
 
+/** settings.update keys that only change look-and-feel or timing (see settings-service.ts). */
+const COSMETIC_SETTINGS = new Set(["language", "theme", "deviceName", "scanSchedule", "scheduledScanKind", "backupSchedule", "backupKeep"]);
+
 /** Whether `method` with these parameters weakens protection and so needs a verified caller. */
 export function needsVerifiedCaller(method: string, params: unknown): boolean {
   if (ALWAYS.has(method)) return true;
+  // The server address, remote scans, automatic updates and the scan engines: verified callers only.
+  if (method === "settings.update") return !params || typeof params !== "object" || Object.keys(params).some((k) => !COSMETIC_SETTINGS.has(k));
   if (!TOGGLES.has(method)) return false;
   const flags = booleansIn(params);
   return flags.length === 0 || flags.some((on) => !on);

@@ -38,6 +38,8 @@ export class IpcError extends Error {
   }
 }
 
+export const METHOD_NAME = /^[a-z][a-z_.-]{1,40}$/;
+
 export function parseRequest(line: string): Request {
   let value: unknown;
   try {
@@ -48,6 +50,8 @@ export function parseRequest(line: string): Request {
   if (!value || typeof value !== "object") throw new IpcError("bad_request", "Expected an object.");
   const { id, method, params } = value as Record<string, unknown>;
   if (typeof id !== "number" || !Number.isInteger(id) || id < 0) throw new IpcError("bad_request", "Missing a numeric id.");
-  if (typeof method !== "string" || !/^[a-z][a-z.-]{1,40}$/.test(method)) throw new IpcError("bad_request", "Missing a method name.");
+  // Lower-case words joined by dots and underscores ("backup.set_destination"); starts with a letter,
+  // so names like "__proto__" never reach the handler table (which is also looked up with Object.hasOwn).
+  if (typeof method !== "string" || !METHOD_NAME.test(method)) throw new IpcError("bad_request", "Missing a method name.");
   return { id, method, params };
 }

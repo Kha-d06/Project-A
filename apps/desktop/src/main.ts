@@ -15,12 +15,10 @@ import { basename, join } from "node:path";
 
 import { BrowserWindow, Menu, Notification, Tray, app, clipboard as electronClipboard, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, session, shell } from "electron";
 
-import { type LinkedAccount, loadAccount, register, saveAccount, unlinkSelf } from "./engine/account";
-import { BackupError, MIN_PASSWORD_LENGTH, createBackup, pruneBackups, readBackup } from "./engine/backup";
+import type { LinkedAccount } from "./engine/account";
 import { findClam } from "./engine/clamav";
 import { findSevenZip } from "./engine/formats";
 import { type RansomwareAlert, RansomwareMonitor } from "./engine/ransomware";
-import { isDue, nextSlot } from "./engine/schedule";
 import { verifyDownloadedUpdate } from "./engine/release-verify";
 import { type UpdateState, feedUrl, installKind, isNewer, versionFromManifest } from "./engine/updates";
 import {
@@ -70,7 +68,12 @@ import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { ClipboardService, POLL_MS } from "./core/clipboard-service";
 import { systemClipboard } from "./engine/clipboard";
 import type { BrowsingService } from "./core/browsing-service";
-import { createBrowsingService, createMailService, createPostureService, createPrivacyService } from "./core/feature-services";
+import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService } from "./core/feature-services";
+import type { AccountService } from "./core/account-service";
+import type { BackupService } from "./core/backup-service";
+import type { ScheduleService } from "./core/schedule-service";
+import type { SettingsService } from "./core/settings-service";
+import type { UpdateService } from "./core/update-service";
 import type { MailService } from "./core/mail-service";
 import type { PostureService } from "./core/posture-service";
 import type { PrivacyService } from "./core/privacy-service";
@@ -120,10 +123,15 @@ let watcher: FolderWatcher;
 let lastSignatureError: string | null = null;
 let ransomware: RansomwareMonitor;
 let lastRansomwareAlert: (RansomwareAlert & { at: string }) | null = null;
-let account: LinkedAccount | null = null;
+// Settings, account, updates, backups and schedules: the shared services (core/), built in start().
+let settingsService: SettingsService;
+let accountService: AccountService;
+let updateService: UpdateService;
+let backupService: BackupService;
+let scheduleService: ScheduleService;
+const currentAccount = (): LinkedAccount | null => accountService?.current() ?? null;
 let remote: RemoteAgent;
 let personalFolders: string[] = [];
-const accountFile = () => join(dataDir(), "account.json");
 const backupKeyFile = () => join(dataDir(), "backup-key.bin");
 /** Where earlier versions kept the email password (Electron safeStorage); moved to the keychain at start. */
 const legacyMailKeyFile = () => join(dataDir(), "mail-key.bin");
@@ -134,9 +142,7 @@ let privacyService: PrivacyService;
 let mailService: MailService;
 let browsingService: BrowsingService;
 let scanning = false;
-let backingUp = false;
 /** Used only when the system keychain is unavailable; lost when the app quits. */
-let sessionBackupPassword: string | null = null;
 let lastFirewall: FirewallStatus | null = null;
 let lastPorts: ListeningPort[] | null = null;
 let lastStartup: StartupItem[] = [];
@@ -768,10 +774,11 @@ async function vpnStatus() {
   } catch {
     saved = false;
   }
-  return { linked: Boolean(account), saved, state: await vpn.tunnelState(), platform: process.platform, guard: vpnGuardView() };
+  return { linked: Boolean(currentAccount()), saved, state: await vpn.tunnelState(), platform: process.platform, guard: vpnGuardView() };
 }
 
 async function vpnSetup() {
+  const account = currentAccount();
   if (!account) throw new Error("Link this computer to your Qalaa account first (Settings).");
   const keys = vpn.generateKeyPair();
   const config = await vpn.requestPeer(account, keys.publicKey);
@@ -896,51 +903,14 @@ async function quietMail(work: () => Promise<unknown>) {
 
 // --- Backups ---------------------------------------------------------------------
 
-async function storedBackupPassword(): Promise<string | null> {
-  if (sessionBackupPassword) return sessionBackupPassword;
+/** Moves a backup password an earlier version saved with safeStorage into the system keychain. */
+async function adoptLegacyBackupPassword() {
   try {
-    if (!safeStorage.isEncryptionAvailable()) return null;
-    return safeStorage.decryptString(await readFile(backupKeyFile()));
+    if (!safeStorage.isEncryptionAvailable()) return;
+    await backupService.adoptPassword(safeStorage.decryptString(await readFile(backupKeyFile())));
+    if ((await backupService.status()).keychain) await rm(backupKeyFile(), { force: true });
   } catch {
-    return null;
-  }
-}
-
-async function setBackupPassword(password: string | null): Promise<"keychain" | "session" | "cleared"> {
-  if (password === null) {
-    sessionBackupPassword = null;
-    await rm(backupKeyFile(), { force: true });
-    return "cleared";
-  }
-  if (password.length < MIN_PASSWORD_LENGTH) throw new BackupError(`Use a password of at least ${MIN_PASSWORD_LENGTH} characters.`);
-  if (safeStorage.isEncryptionAvailable()) {
-    await writeFile(backupKeyFile(), safeStorage.encryptString(password), { mode: 0o600 });
-    sessionBackupPassword = null;
-    return "keychain";
-  }
-  sessionBackupPassword = password;
-  return "session";
-}
-
-async function runBackup(passwordOverride?: string) {
-  if (backingUp) throw new BackupError("A backup is already running.");
-  if (!settings.backupDestination) throw new BackupError("Choose where to save backups first.");
-  const password = passwordOverride ?? (await storedBackupPassword());
-  if (!password) throw new BackupError("Set a backup password first.");
-  backingUp = true;
-  try {
-    const summary = await createBackup(settings.backupFolders, settings.backupDestination, password, (progress) => send("backup-progress", progress));
-    await pruneBackups(settings.backupDestination, settings.backupKeep);
-    settings = { ...settings, lastBackup: { at: summary.created, file: summary.file, files: summary.files, bytes: summary.bytes }, lastBackupError: null };
-    await persistSettings();
-    return summary;
-  } catch (error) {
-    settings = { ...settings, lastBackupError: error instanceof Error ? error.message : String(error) };
-    await persistSettings();
-    throw error;
-  } finally {
-    backingUp = false;
-    send("backup-progress", null);
+    // no earlier password
   }
 }
 
@@ -1001,35 +971,7 @@ async function checkForUpdates(): Promise<UpdateState> {
   return updateState;
 }
 
-// --- Schedules -------------------------------------------------------------------
-
-async function checkSchedules() {
-  const now = new Date();
-  // The schedule starts counting from the first time the app runs, rather than scanning right after installation.
-  if (settings.lastScheduledScan === null) {
-    settings = { ...settings, lastScheduledScan: now.toISOString() };
-    await persistSettings();
-  }
-  // Silent mode postpones scheduled work; it runs once silent mode ends.
-  if (silent()) return;
-  if (!scanning && isDue(settings.scanSchedule, settings.lastScheduledScan, now)) {
-    // Recorded first, so a crash or quit mid-scan does not repeat it in a loop.
-    settings = { ...settings, lastScheduledScan: now.toISOString() };
-    await persistSettings();
-    const targets = settings.scheduledScanKind === "full" ? [{ path: process.env.SENTINEL_DESKTOP_HOME ?? homedir(), label: "Home" }] : settings.watchFolders.map((path) => ({ path, label: basename(path) }));
-    void exclusive(() => scanLabelled(targets)).then((outcome) => {
-      const threats = outcome.malicious + outcome.suspicious;
-      notify("Scheduled scan finished", threats ? `${threats} file(s) need your attention. Open Qalaa Desktop to review them.` : `${outcome.scanned} files checked. No known threats found.`);
-      send("schedule-ran", { kind: "scan", outcome });
-    });
-  }
-  if (!backingUp && settings.backupDestination && settings.backupFolders.length && isDue(settings.backupSchedule, settings.lastBackup?.at ?? null, now)) {
-    void runBackup().then(
-      (summary) => send("schedule-ran", { kind: "backup", summary }),
-      (error: unknown) => notify("Backup did not finish", error instanceof Error ? error.message : String(error)),
-    );
-  }
-}
+// --- Schedules: the shared schedule service (core/schedule-service.ts) runs them. ---
 
 function sha256File(path: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -1066,9 +1008,6 @@ function offeredFolders(): OfferedFolder[] {
   return folders;
 }
 
-function platformName(): "windows" | "macos" | "linux" {
-  return process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
-}
 
 async function updateSignatures(): Promise<void> {
   try {
@@ -1111,10 +1050,16 @@ async function status() {
     watching: watcher.folders,
     ransomwareAlert: lastRansomwareAlert,
     quarantineCount: (await quarantine.list()).length,
-    account: account ? { email: account.email, server: account.server } : null,
+    account: (() => {
+      const a = currentAccount();
+      return a ? { email: a.email, server: a.server } : null;
+    })(),
     remote: { lastContact: remote?.lastContact ?? null, lastError: remote?.lastError ?? null },
-    schedule: { nextScan: nextSlot(settings.scanSchedule)?.toISOString() ?? null, nextBackup: nextSlot(settings.backupSchedule)?.toISOString() ?? null },
-    backup: { running: backingUp, hasPassword: Boolean(await storedBackupPassword()), keychain: safeStorage.isEncryptionAvailable() },
+    schedule: { nextScan: scheduleService.next().scan, nextBackup: scheduleService.next().backup },
+    backup: await (async () => {
+      const b = await backupService.status();
+      return { running: b.running, hasPassword: b.hasPassword, keychain: b.keychain };
+    })(),
     privacyWatchSupported: process.platform !== "darwin",
     update: updateState,
     silent: silent(),
@@ -1133,6 +1078,22 @@ async function status() {
 
 let coreIpc: IpcServer | null = null;
 const coreEmit: Emit = (event, payload) => coreIpc?.broadcast(event, payload);
+
+/** Backup progress and finished scheduled work, to the native window and the classic renderer. */
+function hostEmit(event: "backup.progress" | "schedule.ran", payload: unknown) {
+  coreEmit(event, payload);
+  if (event === "backup.progress") {
+    send("backup-progress", payload);
+    return;
+  }
+  const o = payload as { kind: "scan" | "backup"; ok: boolean; scanned?: number; threats?: number; error?: string };
+  if (o.kind === "scan" && o.ok) {
+    notify("Scheduled scan finished", o.threats ? `${o.threats} file(s) need your attention. Open Qalaa Desktop to review them.` : `${o.scanned ?? 0} files checked. No known threats found.`);
+  } else if (!o.ok) {
+    notify(o.kind === "backup" ? "Backup did not finish" : "Scheduled scan did not finish", o.error ?? "");
+  }
+  send("schedule-ran", payload);
+}
 
 /** Alerts from the posture, privacy, email and browsing services. */
 function featureAlert(event: "alert", payload: unknown) {
@@ -1227,13 +1188,25 @@ const electronHost: CoreHost = {
   get browsing() {
     return browsingService;
   },
+  get preferences() {
+    return settingsService;
+  },
+  get account() {
+    return accountService;
+  },
+  get updates() {
+    return updateService;
+  },
+  get backups() {
+    return backupService;
+  },
   get safePay() {
     return safePayService ?? undefined;
   },
   get brokers() {
     return brokerService ?? undefined;
   },
-  aliases: new AliasService(async () => account, async (text) => electronClipboard.writeText(text)),
+  aliases: new AliasService(async () => currentAccount(), async (text) => electronClipboard.writeText(text)),
   async updateToggles(changes) {
     const { onAccessScan, ...rest } = changes;
     settings = { ...settings, ...rest };
@@ -1368,30 +1341,18 @@ function registerIpc() {
     void remote.tick();
     return status();
   });
+  // Account and updates: the shared services; these handlers only adapt the replies.
   ipcMain.handle("account-link", async (_event, code: unknown) => {
-    if (typeof code !== "string" || !/^[A-Za-z0-9-]{4,32}$/.test(code.trim())) throw new Error("Enter the code shown on the website.");
-    account = await register(settings.serverUrl, code, settings.deviceName, platformName(), app.getVersion());
-    await saveAccount(accountFile(), account);
-    remote.start();
+    await accountService.link({ code });
     return status();
   });
   ipcMain.handle("account-unlink", async () => {
-    if (account) await unlinkSelf(account);
-    account = null;
-    remote.stop();
-    settings = { ...settings, allowRemote: false };
-    await saveSettings(join(dataDir(), "settings.json"), settings);
-    await saveAccount(accountFile(), null);
-    // The VPN tunnel belongs to the account: forget it on this computer too.
-    await vpn.forgetTunnel();
-    await rm(vpnFile(), { force: true });
+    await accountService.unlink();
     return status();
   });
-  ipcMain.handle("update-check", () => checkForUpdates());
+  ipcMain.handle("update-check", async () => (await updateService.check()).update);
   ipcMain.handle("update-install", async () => {
-    if (updateState.state !== "ready" || verifiedUpdate !== updateState.version) return;
-    const { autoUpdater } = await import("electron-updater");
-    autoUpdater.quitAndInstall();
+    await updateService.install().catch(() => undefined);
   });
   ipcMain.handle("security-check", () => securityCheck());
 
@@ -1652,46 +1613,37 @@ function registerIpc() {
     if (!item?.program) throw new Error("That program could not be found.");
     return exclusive(() => scanPaths([item.program!]));
   });
+  // Backups: the system dialogs are this window's; checks and work are the shared backup service's.
   ipcMain.handle("backup-add-folder", async () => {
     const result = await dialog.showOpenDialog(window!, { properties: ["openDirectory"] });
-    if (!result.canceled && result.filePaths[0]) {
-      settings = { ...settings, backupFolders: [...new Set([...settings.backupFolders, result.filePaths[0]])].slice(0, 20) };
-      await persistSettings();
-    }
+    if (!result.canceled && result.filePaths[0]) await backupService.addFolder({ path: result.filePaths[0] });
     return status();
   });
   ipcMain.handle("backup-remove-folder", async (_event, path: unknown) => {
-    settings = { ...settings, backupFolders: settings.backupFolders.filter((folder) => folder !== path) };
-    await persistSettings();
+    await backupService.removeFolder({ path });
     return status();
   });
   ipcMain.handle("backup-destination", async () => {
     const result = await dialog.showOpenDialog(window!, { properties: ["openDirectory", "createDirectory"] });
-    if (!result.canceled && result.filePaths[0]) {
-      settings = { ...settings, backupDestination: result.filePaths[0] };
-      await persistSettings();
-    }
+    if (!result.canceled && result.filePaths[0]) await backupService.setDestination({ path: result.filePaths[0] });
     return status();
   });
   ipcMain.handle("backup-password", async (_event, password: unknown) => {
     if (password !== null && typeof password !== "string") throw new Error("Expected a password.");
-    return setBackupPassword(password);
+    const after = await backupService.setPassword({ password });
+    return password === null ? "cleared" : after.keychain ? "keychain" : "session";
   });
-  ipcMain.handle("backup-run", () => runBackup());
+  ipcMain.handle("backup-run", () => backupService.run());
   ipcMain.handle("backup-open", async (_event, mode: unknown, password: unknown) => {
     if (typeof password !== "string") throw new Error("Enter the backup's password.");
     const picked = await dialog.showOpenDialog(window!, { properties: ["openFile"], filters: [{ name: "Qalaa backup", extensions: ["sbk"] }] });
     if (picked.canceled || !picked.filePaths[0]) return null;
-    let target: string | null = null;
-    if (mode === "restore") {
-      const into = await dialog.showOpenDialog(window!, { title: "Choose an empty folder to restore into", properties: ["openDirectory", "createDirectory"] });
-      if (into.canceled || !into.filePaths[0]) return null;
-      target = into.filePaths[0];
-    }
-    const result = await readBackup(picked.filePaths[0], password, target, (progress) => send("backup-progress", progress));
-    send("backup-progress", null);
-    if (target) void shell.openPath(target);
-    return { ...result, file: basename(picked.filePaths[0]), restoredTo: target };
+    if (mode !== "restore") return { ...(await backupService.verifyFile(picked.filePaths[0], password)), restoredTo: null };
+    const into = await dialog.showOpenDialog(window!, { title: "Choose an empty folder to restore into", properties: ["openDirectory", "createDirectory"] });
+    if (into.canceled || !into.filePaths[0]) return null;
+    const result = await backupService.restoreFile(picked.filePaths[0], password, into.filePaths[0]);
+    void shell.openPath(result.restoredTo);
+    return result;
   });
   ipcMain.handle("wifi", () => wifiStatus());
   ipcMain.handle("updates", () => pendingUpdates());
@@ -1794,6 +1746,7 @@ async function start() {
   await integrity.load();
   // Posture, Privacy, Email and Browsing check: built exactly as the background service builds them.
   const features = {
+    version: app.getVersion(),
     platform: process.platform,
     dataDir: dataDir(),
     settings: () => settings,
@@ -1812,6 +1765,42 @@ async function start() {
   privacyService = createPrivacyService(features);
   mailService = await createMailService(features);
   browsingService = createBrowsingService(features);
+  settingsService = createSettingsService(features, () => {
+    nativeTheme.themeSource = settings.theme;
+    applyWatching();
+  });
+  accountService = await createAccountService(features, {
+    linked: () => remote?.start(),
+    unlinked: async () => {
+      remote?.stop();
+      // The VPN tunnel belongs to the account: forget it on this computer too.
+      await vpn.forgetTunnel().catch(() => undefined);
+      await rm(vpnFile(), { force: true });
+    },
+    agent: () => (remote ? { lastContact: remote.lastContact, lastError: remote.lastError } : null),
+  });
+  updateService = createUpdateService(features, {
+    state: () => updateState,
+    check: () => checkForUpdates(),
+    // Only an update that passed the signed-manifest check, and only when the person chooses.
+    install: async () => {
+      if (updateState.state !== "ready" || verifiedUpdate !== updateState.version) throw new Error("No verified update is ready.");
+      const { autoUpdater } = await import("electron-updater");
+      autoUpdater.quitAndInstall();
+    },
+  });
+  backupService = await createBackupService(features, hostEmit);
+  await adoptLegacyBackupPassword();
+  scheduleService = createScheduleService(features, {
+    silent: () => silent(),
+    scanning: () => scanning,
+    scan: (kind) => {
+      const targets = kind === "full" ? [{ path: process.env.SENTINEL_DESKTOP_HOME ?? homedir(), label: "Home" }] : settings.watchFolders.map((path) => ({ path, label: basename(path) }));
+      return exclusive(() => scanLabelled(targets));
+    },
+    backups: backupService,
+    emit: hostEmit,
+  });
   await adoptLegacyMailPassword();
   mailService.applyWatch();
   integrity.start();
@@ -1847,9 +1836,8 @@ async function start() {
   }, 6 * 60 * 60 * 1000).unref();
   setInterval(() => void updateSignatures(), SIGNATURE_REFRESH_MS).unref();
 
-  account = await loadAccount(accountFile());
   remote = new RemoteAgent({
-    account: () => account,
+    account: () => currentAccount(),
     allowRemote: () => settings.allowRemote,
     folders: offeredFolders,
     homeFolder: () => process.env.SENTINEL_DESKTOP_HOME ?? homedir(),
@@ -1869,9 +1857,7 @@ async function start() {
     quarantineByHash,
     updateSignatures,
     unlinked: () => {
-      account = null;
-      remote.stop();
-      void saveAccount(accountFile(), null);
+      void accountService.forgetLocal();
       send("remote-activity", "This computer was removed from your Qalaa account.");
     },
     activity: (message) => {
@@ -1879,13 +1865,12 @@ async function start() {
       send("remote-activity", message);
     },
   });
-  if (account) remote.start();
+  if (currentAccount()) remote.start();
 
   applyPrivacyWatch();
   void startCoreIpc().catch(() => undefined);
   void securityCheck().catch(() => undefined);
-  setInterval(() => void checkSchedules(), 60_000).unref();
-  setTimeout(() => void checkSchedules(), 15_000).unref();
+  scheduleService.start();
   if (app.isPackaged) {
     setTimeout(() => void checkForUpdates(), 60_000).unref();
     setInterval(() => void checkForUpdates(), UPDATE_CHECK_MS).unref();

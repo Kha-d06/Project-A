@@ -2,9 +2,9 @@
 //! no window, so it is tested directly.
 
 use qalaa_ipc::{
-    BehaviourStatus, BrokerStatus, BrowsingStatus, CheckStatus, CredentialChecks, CredentialStatus, DeepCheck, HomeModel, ListenerStatus,
-    MailStatus, NetworkStatus, PostureState, PostureStatus, PrivacyStatus, ProtectionStatus, QuarantineItem, SandboxRun, ScanDetails,
-    ScanStatus, SystemChecks, VpnStatus,
+    AccountStatus, BackupStatus, BehaviourStatus, BrokerStatus, BrowsingStatus, CheckStatus, CredentialChecks, CredentialStatus, DeepCheck,
+    HomeModel, ListenerStatus, MailStatus, NetworkStatus, PostureState, PostureStatus, PrivacyStatus, ProtectionStatus, QuarantineItem,
+    SandboxRun, ScanDetails, ScanStatus, SettingsView, SystemChecks, UpdateStatus, VpnStatus,
 };
 
 use crate::strings::{t, Lang};
@@ -218,6 +218,10 @@ pub fn palette_entries(view: Option<&HomeView>, lang: Lang) -> Vec<PaletteEntry>
         PaletteEntry {
             id: "page.privacy".into(),
             title: t(lang, "nav.privacy").into(),
+        },
+        PaletteEntry {
+            id: "page.settings".into(),
+            title: t(lang, "nav.settings").into(),
         },
         PaletteEntry {
             id: "page.mail".into(),
@@ -1626,6 +1630,303 @@ pub fn browsing_view(status: &BrowsingStatus, now: i64, lang: Lang) -> BrowsingP
     }
 }
 
+/// "in 5 hours", for a time ahead (a schedule's next slot), in either language.
+pub fn until(iso: Option<&str>, now: i64, lang: Lang) -> String {
+    let Some(then) = iso.and_then(parse_iso) else {
+        return t(lang, "set.not_scheduled").to_owned();
+    };
+    let secs = (then - now).max(0);
+    let (n, unit_en, unit_ar) = match secs {
+        s if s < 3600 => ((s / 60).max(1), "minute", "دقيقة"),
+        s if s < 86_400 => (s / 3600, "hour", "ساعة"),
+        s => (s / 86_400, "day", "يوم"),
+    };
+    match lang {
+        Lang::En => format!("in {n} {unit_en}{}", if n == 1 { "" } else { "s" }),
+        Lang::Ar => format!("خلال {n} {unit_ar}"),
+    }
+}
+
+/// Everything the Settings page shows, from four service replies.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsData {
+    pub settings: SettingsView,
+    pub account: AccountStatus,
+    pub updates: UpdateStatus,
+    pub backup: BackupStatus,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScheduleView {
+    /// 0 off, 1 daily, 2 weekly.
+    pub frequency: i32,
+    /// 0 Sunday … 6 Saturday.
+    pub day: i32,
+    pub hour: i32,
+    /// "Next: in 5 hours", or "Not scheduled".
+    pub next: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsPageView {
+    pub version: String,
+    /// 0 follow the system, 1 English, 2 Arabic.
+    pub language: i32,
+    /// "system", "light" or "dark".
+    pub theme: String,
+    /// 0 follow the system, 1 light, 2 dark.
+    pub theme_index: i32,
+    pub device_name: String,
+    pub server_url: String,
+    /// Cloud lookup, ClamAV, automatic updates, remote scans.
+    pub toggles: Vec<ToggleView>,
+    pub scan: ScheduleView,
+    /// 0 quick, 1 full.
+    pub scan_kind: i32,
+    pub backup_schedule: ScheduleView,
+    pub backup_keep: i32,
+    pub linked: bool,
+    pub account: String,
+    pub account_detail: String,
+    pub update_text: String,
+    pub can_install: bool,
+    pub can_check: bool,
+    /// https download page to install a newer version from, or "".
+    pub download_url: String,
+    pub vault_url: String,
+    pub groups_url: String,
+    pub breaches_url: String,
+    /// Why the dashboard links are missing, or "".
+    pub web_note: String,
+    pub backup_folders: Vec<String>,
+    pub backup_destination: String,
+    pub backup_password: String,
+    pub backup_running: bool,
+    pub backup_state: String,
+    /// (name, detail) for each backup in the destination, newest first.
+    pub backups: Vec<(String, String)>,
+    pub backup_ready: bool,
+}
+
+fn schedule_view(schedule: &qalaa_ipc::Schedule, next: Option<&str>, now: i64, lang: Lang) -> ScheduleView {
+    let frequency = match schedule.frequency.as_str() {
+        "daily" => 1,
+        "weekly" => 2,
+        _ => 0,
+    };
+    let next = if frequency == 0 || next.is_none() {
+        t(lang, "set.not_scheduled").to_owned()
+    } else {
+        fill(lang, "set.next", &[("when", until(next, now, lang))])
+    };
+    ScheduleView {
+        frequency,
+        day: i32::from(schedule.day.min(6)),
+        hour: i32::from(schedule.hour.min(23)),
+        next,
+    }
+}
+
+/// The update line, in the same words as the classic window. Never offers to install an update
+/// that wasn't verified: only `can_install` (a verified, downloaded update) does.
+pub fn update_text(update: &qalaa_ipc::UpdateState, now: i64, lang: Lang) -> String {
+    let version = update.version.clone().unwrap_or_default();
+    match update.state.as_str() {
+        "checking" => t(lang, "upd.checking").to_owned(),
+        "none" => fill(lang, "upd.none", &[("when", relative(update.checked_at.as_deref(), now, lang))]),
+        "available" => fill(lang, "upd.available", &[("v", version)]),
+        "downloading" => fill(lang, "upd.downloading", &[("p", format!("{:.0}", update.percent.unwrap_or(0.0)))]),
+        "ready" => fill(lang, "upd.ready", &[("v", version)]),
+        "manual" => match update.reason.as_deref() {
+            Some("development") => t(lang, "upd.development").to_owned(),
+            Some("unsigned-build") => fill(lang, "upd.unsigned", &[("v", version)]),
+            Some("unverified") => fill(lang, "upd.unverified", &[("v", version)]),
+            Some("package-manager") => fill(lang, "upd.package", &[("v", version)]),
+            _ => fill(lang, "upd.download", &[("v", version)]),
+        },
+        "error" => fill(lang, "upd.error", &[("error", update.message.clone().unwrap_or_default())]),
+        _ => t(lang, "upd.idle").to_owned(),
+    }
+}
+
+pub fn backup_progress_text(progress: Option<&qalaa_ipc::BackupProgress>, lang: Lang) -> String {
+    match progress {
+        Some(p) => fill(lang, "bak.progress", &[("n", p.files.to_string()), ("size", bytes(p.bytes))]),
+        None => t(lang, "bak.running").to_owned(),
+    }
+}
+
+pub fn settings_view(data: &SettingsData, now: i64, lang: Lang) -> SettingsPageView {
+    let s = &data.settings;
+    let a = &data.account;
+    let u = &data.updates;
+    let b = &data.backup;
+    let toggle = |key: &str, on: bool, available: bool| ToggleView {
+        key: key.into(),
+        label: t(lang, &format!("set.{key}")).into(),
+        hint: t(lang, &format!("set.{key}_hint")).into(),
+        on,
+        available,
+    };
+    let mut toggles = vec![
+        toggle("cloudLookup", s.cloud_lookup, true),
+        toggle("useClamav", s.use_clamav, true),
+        toggle("autoUpdate", s.auto_update, u.installs),
+    ];
+    if a.linked {
+        toggles.push(toggle("allowRemote", s.allow_remote, a.remote_agent));
+    }
+    let account = match (&a.email, &a.server) {
+        (Some(email), Some(server)) if a.linked => fill(lang, "acct.linked", &[("email", email.clone()), ("server", server.clone())]),
+        _ if a.linked => t(lang, "acct.linked_plain").to_owned(),
+        _ => t(lang, "acct.not_linked").to_owned(),
+    };
+    let account_detail = if !a.linked {
+        String::new()
+    } else if !a.remote_agent {
+        t(lang, "acct.no_agent").to_owned()
+    } else if let Some(error) = &a.last_error {
+        fill(lang, "acct.error", &[("error", error.clone())])
+    } else {
+        fill(lang, "acct.contact", &[("when", relative(a.last_contact.as_deref(), now, lang))])
+    };
+    let web = s.web.as_ref();
+    let offers_download = u.update.state == "manual"
+        && u.update.reason.as_deref() != Some("development")
+        && u.update.reason.as_deref() != Some("package-manager");
+    let download_url = match web {
+        Some(w) if offers_download && safe_to_open(&w.download) => w.download.clone(),
+        _ => String::new(),
+    };
+    let link = |url: Option<&String>| url.filter(|u| safe_to_open(u)).cloned().unwrap_or_default();
+    let backup_password = if !b.has_password {
+        t(lang, "bak.no_password").to_owned()
+    } else if b.keychain {
+        t(lang, "bak.keychain").to_owned()
+    } else {
+        t(lang, "bak.session").to_owned()
+    };
+    let backup_state = if b.running {
+        backup_progress_text(b.progress.as_ref(), lang)
+    } else if let Some(error) = &b.last_error {
+        fill(lang, "bak.failed", &[("error", error.clone())])
+    } else if let Some(last) = &b.last_backup {
+        fill(
+            lang,
+            "bak.last",
+            &[
+                ("when", relative(Some(&last.at), now, lang)),
+                ("n", last.files.to_string()),
+                ("size", bytes(last.bytes)),
+            ],
+        )
+    } else {
+        t(lang, "bak.never").to_owned()
+    };
+    let backups = b
+        .backups
+        .iter()
+        .map(|f| {
+            (
+                f.name.clone(),
+                format!("{} · {}", bytes(f.bytes), relative(Some(&f.modified), now, lang)),
+            )
+        })
+        .collect();
+    SettingsPageView {
+        version: fill(lang, "set.version", &[("v", s.version.clone())]),
+        language: match s.language.as_str() {
+            "en" => 1,
+            "ar" => 2,
+            _ => 0,
+        },
+        theme: s.theme.clone(),
+        theme_index: match s.theme.as_str() {
+            "light" => 1,
+            "dark" => 2,
+            _ => 0,
+        },
+        device_name: s.device_name.clone(),
+        server_url: s.server_url.clone(),
+        toggles,
+        scan: schedule_view(&s.scan_schedule, s.next_scan.as_deref(), now, lang),
+        scan_kind: i32::from(s.scheduled_scan_kind == "full"),
+        backup_schedule: schedule_view(&s.backup_schedule, s.next_backup.as_deref(), now, lang),
+        backup_keep: i32::try_from(s.backup_keep).unwrap_or(5),
+        linked: a.linked,
+        account,
+        account_detail,
+        update_text: update_text(&u.update, now, lang),
+        can_install: u.can_install,
+        can_check: u.update.state != "checking" && u.update.state != "downloading",
+        download_url,
+        vault_url: link(web.map(|w| &w.vault)),
+        groups_url: link(web.map(|w| &w.groups)),
+        breaches_url: link(web.map(|w| &w.breaches)),
+        web_note: if web.is_some() {
+            String::new()
+        } else {
+            t(lang, "set.web_https").to_owned()
+        },
+        backup_folders: b.folders.clone(),
+        backup_destination: b.destination.clone().unwrap_or_default(),
+        backup_password,
+        backup_running: b.running,
+        backup_state,
+        backups,
+        backup_ready: !b.folders.is_empty() && b.destination.is_some() && b.has_password,
+    }
+}
+
+/// What a finished backup, check or restore says in the notice bar (`None` for other methods).
+pub fn backup_result_text(method: &str, result: &serde_json::Value, now: i64, lang: Lang) -> Option<String> {
+    let text = |key: &str| result.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let files = result.get("files").and_then(serde_json::Value::as_u64).unwrap_or(0).to_string();
+    match method {
+        "backup.run" => Some(fill(lang, "bak.done", &[("n", files)])),
+        "backup.verify" => Some(fill(
+            lang,
+            "bak.verified",
+            &[
+                ("file", text("file")),
+                ("n", files),
+                ("when", relative(Some(&text("created")), now, lang)),
+            ],
+        )),
+        "backup.restore" => Some(fill(
+            lang,
+            "bak.restored",
+            &[("n", files), ("file", text("file")), ("target", text("restoredTo"))],
+        )),
+        _ => None,
+    }
+}
+
+/// The `settings.update` change for one of the page's choices, or `None` when it isn't one.
+pub fn settings_change(action: &str, index: i32, text: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let pick = |options: &[&str]| options.get(usize::try_from(index).ok()?).map(|s| (*s).to_owned());
+    match action {
+        "language" => Some(json!({ "language": pick(&["auto", "en", "ar"])? })),
+        "theme" => Some(json!({ "theme": pick(&["system", "light", "dark"])? })),
+        "scan-kind" => Some(json!({ "scheduledScanKind": pick(&["quick", "full"])? })),
+        "device-name" => Some(json!({ "deviceName": text.trim() })),
+        "server" => Some(json!({ "serverUrl": text.trim() })),
+        "keep" => text.trim().parse::<u32>().ok().map(|n| json!({ "backupKeep": n })),
+        _ => None,
+    }
+}
+
+/// The schedule `settings.update` takes, from the page's three choices.
+pub fn schedule_params(frequency: i32, day: i32, hour: i32) -> serde_json::Value {
+    let frequency = match frequency {
+        1 => "daily",
+        2 => "weekly",
+        _ => "off",
+    };
+    serde_json::json!({ "frequency": frequency, "day": day.clamp(0, 6), "hour": hour.clamp(0, 23) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2274,5 +2575,137 @@ mod tests {
         assert_eq!(found.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["scan.quick"]);
         assert_eq!(filter_palette(&entries, "").len(), entries.len());
         assert!(filter_palette(&entries, "zzz").is_empty());
+    }
+    fn settings_fixture() -> SettingsData {
+        let json: serde_json::Value = serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/settings.json")).expect("fixture");
+        SettingsData {
+            settings: serde_json::from_value(json["settings"].clone()).expect("settings"),
+            account: serde_json::from_value(json["account"].clone()).expect("account"),
+            updates: serde_json::from_value(json["updates"].clone()).expect("updates"),
+            backup: serde_json::from_value(json["backup"].clone()).expect("backup"),
+        }
+    }
+
+    #[test]
+    fn settings_page_reads_the_fixture() {
+        let data = settings_fixture();
+        let now = parse_iso("2026-11-30T09:00:00.000Z").expect("now");
+        let view = settings_view(&data, now, Lang::En);
+        assert_eq!(view.version, "Qalaa version 1.4.0");
+        assert_eq!((view.language, view.theme_index, view.theme.as_str()), (0, 0, "system"));
+        assert_eq!(view.scan.frequency, 2);
+        assert_eq!(view.scan.next, "Next: in 6 days");
+        assert_eq!(view.backup_schedule.next, "Next: in 11 hours");
+        assert_eq!(view.account, "Linked to me@example.com on https://qalaa.example");
+        // The background service doesn't run the remote agent: remote scans can't be switched on here.
+        let remote = view.toggles.iter().find(|t| t.key == "allowRemote").expect("remote toggle");
+        assert!(!remote.available);
+        assert!(view.account_detail.contains("classic app"));
+        // It only reports updates: automatic installing isn't offered, the download page is.
+        assert!(!view.toggles.iter().find(|t| t.key == "autoUpdate").expect("auto").available);
+        assert!(view.update_text.contains("1.5.0") && view.update_text.contains("SHA-256"));
+        assert_eq!(view.download_url, "https://qalaa.example/download");
+        assert!(!view.can_install);
+        assert_eq!(view.vault_url, "https://qalaa.example/dashboard/passwords");
+        assert_eq!(view.groups_url, "https://qalaa.example/dashboard/groups");
+        assert_eq!(view.breaches_url, "https://qalaa.example/dashboard/breach");
+        assert!(view.web_note.is_empty());
+        assert_eq!(view.backup_state, "Backing up… 12 files, 4.0 KB");
+        assert_eq!(view.backups[0].0, "Qalaa-backup-20261129-200000.sbk");
+        assert!(view.backup_ready);
+        assert!(view.backup_password.contains("keychain"));
+        let ar = settings_view(&data, now, Lang::Ar);
+        assert_eq!(ar.scan.next, "التالي: خلال 6 يوم");
+        assert!(ar.account.contains("me@example.com"));
+        assert!(!format!("{view:?}{ar:?}").to_lowercase().contains(" safe"));
+    }
+
+    #[test]
+    fn settings_page_without_https_or_account() {
+        let mut data = settings_fixture();
+        data.settings.server_url = "http://localhost:4000".into();
+        data.settings.web = None;
+        data.account = qalaa_ipc::AccountStatus {
+            linked: false,
+            email: None,
+            server: None,
+            remote_agent: false,
+            allow_remote: false,
+            last_contact: None,
+            last_error: None,
+        };
+        data.backup.running = false;
+        data.backup.has_password = false;
+        data.settings.scan_schedule.frequency = "off".into();
+        let view = settings_view(&data, 0, Lang::En);
+        assert!(view.vault_url.is_empty() && view.download_url.is_empty());
+        assert!(!view.web_note.is_empty());
+        assert!(!view.linked && view.account_detail.is_empty());
+        assert!(view.toggles.iter().all(|t| t.key != "allowRemote"));
+        assert_eq!(view.scan.next, "Not scheduled");
+        assert_eq!(view.backup_password, "No backup password is set.");
+        assert!(!view.backup_ready);
+        assert!(view.backup_state.starts_with("Last backup"));
+    }
+
+    #[test]
+    fn update_wording_never_offers_an_unverified_install() {
+        let state = |raw: &str| serde_json::from_str::<qalaa_ipc::UpdateState>(raw).expect(raw);
+        let now = 1_000_000;
+        assert_eq!(update_text(&state(r#"{"state":"idle"}"#), now, Lang::En), "Not checked yet.");
+        assert!(update_text(&state(r#"{"state":"downloading","percent":41.6}"#), now, Lang::En).ends_with("42%"));
+        assert!(update_text(
+            &state(r#"{"state":"manual","version":"2.0.0","reason":"unverified"}"#),
+            now,
+            Lang::En
+        )
+        .contains("wasn't installed"));
+        assert!(update_text(&state(r#"{"state":"error","message":"offline"}"#), now, Lang::Ar).contains("offline"));
+        // A development copy or a package-manager install isn't sent to the download page.
+        let mut data = settings_fixture();
+        data.updates.update = state(r#"{"state":"manual","version":"dev","reason":"development"}"#);
+        assert!(settings_view(&data, now, Lang::En).download_url.is_empty());
+        data.updates.update = state(r#"{"state":"ready","version":"2.0.0"}"#);
+        data.updates.can_install = true;
+        let view = settings_view(&data, now, Lang::En);
+        assert!(view.can_install && view.download_url.is_empty());
+    }
+
+    #[test]
+    fn settings_changes_and_backup_messages() {
+        assert_eq!(settings_change("language", 2, ""), Some(serde_json::json!({ "language": "ar" })));
+        assert_eq!(settings_change("theme", 1, ""), Some(serde_json::json!({ "theme": "light" })));
+        assert_eq!(settings_change("theme", 7, ""), None);
+        assert_eq!(
+            settings_change("scan-kind", 1, ""),
+            Some(serde_json::json!({ "scheduledScanKind": "full" }))
+        );
+        assert_eq!(settings_change("keep", 0, " 7 "), Some(serde_json::json!({ "backupKeep": 7 })));
+        assert_eq!(settings_change("keep", 0, "seven"), None);
+        assert_eq!(
+            settings_change("server", 0, " https://q.example "),
+            Some(serde_json::json!({ "serverUrl": "https://q.example" }))
+        );
+        assert_eq!(
+            schedule_params(2, 9, -1),
+            serde_json::json!({ "frequency": "weekly", "day": 6, "hour": 0 })
+        );
+        assert_eq!(schedule_params(0, 0, 12)["frequency"], "off");
+        let now = parse_iso("2026-11-30T09:00:00.000Z").expect("now");
+        let reply = serde_json::json!({ "files": 3, "bytes": 10, "created": "2026-11-29T09:00:00.000Z", "skippedInBackup": 0, "file": "Qalaa-backup-20261129-090000.sbk", "restoredTo": "/home/me/Restored" });
+        assert_eq!(
+            backup_result_text("backup.verify", &reply, now, Lang::En).as_deref(),
+            Some("Qalaa-backup-20261129-090000.sbk is intact: 3 files, made 1 day ago.")
+        );
+        assert_eq!(
+            backup_result_text("backup.restore", &reply, now, Lang::En).as_deref(),
+            Some("Restored 3 files from Qalaa-backup-20261129-090000.sbk into /home/me/Restored.")
+        );
+        assert_eq!(
+            backup_result_text("backup.run", &reply, now, Lang::Ar).as_deref(),
+            Some("اكتمل النسخ: 3 ملف.")
+        );
+        assert_eq!(backup_result_text("settings.update", &reply, now, Lang::En), None);
+        assert_eq!(until(Some("2026-11-30T09:00:30.000Z"), now, Lang::En), "in 1 minute");
     }
 }

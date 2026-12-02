@@ -75,16 +75,32 @@ by default.
 
 - Native today: Home, Scan, Quarantine, Protection, Security posture, Privacy,
   Email, Browsing check, Home network, VPN, Ports, Credentials, Behaviour,
-  Brokers and About. Posture, Privacy, Email and Browsing check run on the same
-  services in both hosts (`apps/desktop/src/core/feature-services.ts`), so the
-  classic window and the native one share their state, files and keychain entry.
+  Brokers, Settings and About. Posture, Privacy, Email, Browsing check and the
+  Settings services (preferences, account link, updates, encrypted backups,
+  schedules) run on the same services in both hosts
+  (`apps/desktop/src/core/feature-services.ts`), so the classic window and the
+  native one share their state, files and keychain entries.
+- Settings in the native window: language and appearance switch at once;
+  schedules, the device name and the server address are saved through
+  `settings.update`, which refuses unknown keys and unusable values rather than
+  dropping them. Changing the server, cloud lookups, ClamAV, automatic updates
+  or remote scans, linking or unlinking the account, the backup destination and
+  password, and restoring a backup all need a caller verified by
+  qalaa-ipc-gate. Backup folders and the restore target are typed full paths
+  (no system file dialog yet); only backups listed in the destination can be
+  checked or restored, and restoring writes only into a new or empty folder.
+  Unlinking and restoring are confirmed first.
+- Updates: the background service only checks the release manifest and points
+  to the server's download page; it never downloads or installs anything. Only
+  the classic app installs, and only an update that passed the signed-manifest
+  check. The scheduler (scans and backups) now runs in whichever host runs.
 - Still only in the classic app, so Electron can't be removed yet: the system
   monitor and process explorer; the tools tab (clean-up and junk, file
   shredder, deep check, startup manager list, program firewall blocking);
-  security reports and the security log; scan history; and Settings (linking
-  the account, backups, schedules, updates, appearance, language). The
-  auto-updater also lives in the Electron shell. Each needs its handlers moved
-  into `src/core` and a native view before the shell can go.
+  security reports and the security log; and scan history. The remote-scan
+  agent (scans started from the website) also still runs only in the classic
+  app. Each needs its handlers moved into `src/core` and a native view before
+  the shell can go.
 - Fonts: the window asks for IBM Plex Sans and falls back to the system font;
   the font files are not bundled yet. Tabular numerals are not set yet.
 - Right-to-left: alignment and the order of the main regions are mirrored by

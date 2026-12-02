@@ -23,6 +23,10 @@ import type { BrowsingService } from "./browsing-service";
 import type { VpnService } from "./vpn-service";
 import type { ProtectionService } from "./protection-service";
 import type { ScanService } from "./scan-service";
+import type { SettingsService } from "./settings-service";
+import type { AccountService } from "./account-service";
+import type { UpdateService } from "./update-service";
+import type { BackupService } from "./backup-service";
 import { IpcError } from "./protocol";
 
 export interface CoreHost {
@@ -70,6 +74,14 @@ export interface CoreHost {
   mail?: MailService;
   /** Browser history against the dangerous-sites list, and browser extensions. */
   browsing?: BrowsingService;
+  /** Preferences and schedules (Settings). */
+  preferences?: SettingsService;
+  /** Linking this computer to a Qalaa account. */
+  account?: AccountService;
+  /** Application updates (how they install depends on the host). */
+  updates?: UpdateService;
+  /** Encrypted backups. */
+  backups?: BackupService;
 }
 
 export type Handler = (params: unknown) => Promise<unknown>;
@@ -91,7 +103,7 @@ export function toggleChanges(params: unknown): Partial<Record<HomeToggle["key"]
 
 /** Events pushed to every client (the native window and the Guardian pet). */
 export type Emit = (
-  event: "home.changed" | "scan.started" | "scan.progress" | "scan.finished" | "network.progress" | "network.scanned" | "threat.blocked" | "alert" | "clipboard.armed" | "clipboard.cleared" | "safepay.started" | "safepay.ended",
+  event: "home.changed" | "scan.started" | "scan.progress" | "scan.finished" | "network.progress" | "network.scanned" | "threat.blocked" | "alert" | "clipboard.armed" | "clipboard.cleared" | "safepay.started" | "safepay.ended" | "backup.progress" | "schedule.ran" | "settings.changed",
   payload: unknown,
 ) => void;
 
@@ -136,6 +148,31 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
     "browsing.history": async (params) => requireBrowsing(host).checkHistory(params),
     "browsing.extensions": async () => requireBrowsing(host).checkExtensions(),
     "browsing.clear": async () => requireBrowsing(host).clearHistory(),
+    "settings.get": async () => need(host.preferences, "Settings").get(),
+    "settings.update": async (params) => {
+      const next = await need(host.preferences, "Settings").update(params);
+      emit("settings.changed", next);
+      await changed();
+      return next;
+    },
+    "account.get": async () => need(host.account, "Linking an account").status(),
+    "account.link": async (params) => need(host.account, "Linking an account").link(params),
+    "account.unlink": async () => need(host.account, "Linking an account").unlink(),
+    "updates.get": async () => need(host.updates, "Updates").status(),
+    "updates.check": async () => need(host.updates, "Updates").check(),
+    "updates.install": async () => need(host.updates, "Updates").install(),
+    "backup.get": async () => need(host.backups, "Backups").status(),
+    "backup.add_folder": async (params) => need(host.backups, "Backups").addFolder(params),
+    "backup.remove_folder": async (params) => need(host.backups, "Backups").removeFolder(params),
+    "backup.set_destination": async (params) => need(host.backups, "Backups").setDestination(params),
+    "backup.set_password": async (params) => need(host.backups, "Backups").setPassword(params),
+    "backup.run": async () => {
+      const summary = await need(host.backups, "Backups").run();
+      await changed();
+      return summary;
+    },
+    "backup.verify": async (params) => need(host.backups, "Backups").verify(params),
+    "backup.restore": async (params) => need(host.backups, "Backups").restore(params),
     "mail.get": async () => requireMail(host).status(),
     "mail.connect": async (params) => requireMail(host).connect(params),
     "mail.disconnect": async () => requireMail(host).disconnect(),
@@ -304,6 +341,12 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
       return status;
     },
   };
+}
+
+/** A service the host may not run, with a plain reason when it doesn't. */
+function need<T>(service: T | undefined, what: string): T {
+  if (!service) throw new IpcError("unavailable", `${what} isn't available from this background service.`);
+  return service;
 }
 
 function requireBrowsing(host: CoreHost): BrowsingService {

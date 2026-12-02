@@ -9,7 +9,7 @@
  *   node dist/daemon.js            # or the packaged single executable
  *   QALAA_DATA_DIR=… QALAA_IPC_ENDPOINT=… node dist/daemon.js   # tests
  */
-import { readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { join, sep } from "node:path";
 
@@ -27,7 +27,12 @@ import type { BrowsingService } from "./core/browsing-service";
 import type { MailService } from "./core/mail-service";
 import type { PostureService } from "./core/posture-service";
 import type { PrivacyService } from "./core/privacy-service";
-import { type FeatureEnv, createBrowsingService, createMailService, createPostureService, createPrivacyService } from "./core/feature-services";
+import type { AccountService } from "./core/account-service";
+import type { BackupService } from "./core/backup-service";
+import type { ScheduleService } from "./core/schedule-service";
+import type { SettingsService } from "./core/settings-service";
+import { type UpdateService, manifestUpdater } from "./core/update-service";
+import { type FeatureEnv, createAccountService, createBackupService, createScheduleService, createSettingsService, createUpdateService, createBrowsingService, createMailService, createPostureService, createPrivacyService } from "./core/feature-services";
 import { VpnService } from "./core/vpn-service";
 import { ProtectionService, onAccessIdentity } from "./core/protection-service";
 import { HISTORY_LIMIT, ScanService } from "./core/scan-service";
@@ -79,7 +84,7 @@ async function mtime(file: string): Promise<string | null> {
   }
 }
 
-export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService }> {
+export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService }> {
   const settingsFile = join(dataDir, "settings.json");
   const historyFile = join(dataDir, "history.json");
   let settings = await loadSettings(settingsFile, defaultSettings(join(homedir(), "Downloads"), [], hostname().slice(0, 80) || "This computer"));
@@ -240,11 +245,36 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     newKeyboards: () => keyboards.newCount(),
     clipboard: () => clipboard.status(),
     language: () => (settings.language === "ar" ? "ar" : "en"),
+    version: VERSION,
   };
   const postureService = await createPostureService(features);
   const privacy = createPrivacyService(features);
   const mailService = await createMailService(features);
   const browsing = createBrowsingService(features);
+  // Settings, account, updates, backups and schedules (Settings view).
+  const preferences = createSettingsService(features, () => {
+    clipboard.configure({ enabled: settings.clipboardGuard });
+  });
+  const tunnelFile = join(dataDir, `${vpn.CONNECTION_NAME}.conf`);
+  const account = await createAccountService(features, {
+    // The VPN tunnel belongs to the account: forget it on this computer too.
+    unlinked: async () => {
+      await vpn.forgetTunnel().catch(() => undefined);
+      await rm(tunnelFile, { force: true });
+    },
+  });
+  const updates = createUpdateService(
+    features,
+    manifestUpdater({ platform: process.platform, version: VERSION, serverUrl: () => settings.serverUrl, development: VERSION === "dev" }),
+  );
+  const backups = await createBackupService(features, (event, payload) => emit(event, payload));
+  const schedules = createScheduleService(features, {
+    silent: () => Boolean(settings.silentUntil && Date.parse(settings.silentUntil) > Date.now()),
+    scanning: () => scans.isScanning(),
+    scan: (kind) => (kind === "full" ? scans.custom({ paths: [homedir()] }) : scans.quick()),
+    backups,
+    emit: (event, payload) => emit(event, payload),
+  });
   const vpnService = new VpnService({
     platform: process.platform,
     tunnelFile: join(dataDir, `${vpn.CONNECTION_NAME}.conf`),
@@ -301,6 +331,11 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     privacy,
     mail: mailService,
     browsing,
+    preferences,
+    account,
+    updates,
+    backups,
+    schedules,
     async homeInput(): Promise<HomeInput> {
       const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
       return {
@@ -320,7 +355,10 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
         quarantineCount: (await quarantine.list()).length,
         recentThreats: history().filter((r) => (r.verdict === "malicious" || r.verdict === "suspicious") && Date.parse(r.scannedAt) > weekAgo).length,
         ransomwareAlertAt: null,
-        updateAvailable: null,
+        updateAvailable: (() => {
+          const u = updates.status().update;
+          return u.state === "available" || u.state === "ready" || (u.state === "manual" && u.reason === "download") ? u.version : null;
+        })(),
         silentUntil: settings.silentUntil,
         newListeners: listeners.newCount(),
         newKeyboards: keyboards.newCount(),
@@ -390,6 +428,8 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   host.privacy.applyWatch();
   // New mail every 15 minutes, when the person turned it on.
   host.mail.applyWatch();
+  // Scheduled scans and backups (once a minute; silent mode postpones them).
+  host.schedules.start();
   // Behaviour rules: new programs every second or two (the first look only records what runs).
   const behaviourCap = host.behaviour.capability();
   if (host.behaviour.isSupported()) {

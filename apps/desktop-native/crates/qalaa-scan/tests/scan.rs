@@ -350,12 +350,23 @@ fn yara_scans_work_under_the_caps() {
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
-    let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+    // The child's output goes to pipes, never inherited: the caps include
+    // RLIMIT_FSIZE = 0, so if this harness's output were redirected to a file,
+    // the child's own "ok" line would be a file write and end it with SIGXFSZ.
+    let output = std::process::Command::new(std::env::current_exe().expect("exe"))
         .args(["--exact", "yara_scans_work_under_the_caps", "--test-threads=1"])
         .env("QALAA_CAPPED_CHILD", "1")
-        .status()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
         .expect("child");
-    assert!(status.success());
+    assert!(
+        output.status.success(),
+        "capped child failed ({:?}):\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// tests/fixtures/py-bundle was written by tools/scan-bundle/build_bundle.py with

@@ -121,6 +121,15 @@ describe("posture service", () => {
     expect(calls).toEqual(expect.arrayContaining(["off updater", "on updater"]));
   });
 
+  it("an entry listed by another window (no check here yet) is found by looking again", async () => {
+    const { svc, calls } = fakes();
+    // No check() first: the classic window listed the entries itself.
+    const off = await svc.startupOff({ id: "updater" });
+    expect(off.disabledStartup.map((d) => d.id)).toEqual(["updater"]);
+    expect(calls).toContain("off updater");
+    await expect(svc.startupOff({ id: "never-existed" })).rejects.toMatchObject({ code: "not_found" });
+  });
+
   it("concurrent checks share one run", async () => {
     let runs = 0;
     const { svc } = fakes({ firewall: async () => (runs++, { state: "on", detail: null, source: null }) });

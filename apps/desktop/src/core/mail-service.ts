@@ -117,6 +117,27 @@ export class MailService {
     return this.check();
   }
 
+  /**
+   * A password an earlier version kept elsewhere (the classic app's encrypted
+   * file) moves into the keychain, once, if none is stored yet. The account and
+   * results stay as they are. Returns whether it was taken.
+   */
+  async adoptPassword(password: string): Promise<boolean> {
+    if (!password || password.length > 4096 || /[\r\n\0]/.test(password)) return false;
+    if (this.sessionPassword || (await this.deps.keychain.get(KEY_NAME).catch(() => null)) !== null) return false;
+    if (await this.deps.keychain.available().catch(() => false)) {
+      try {
+        await this.deps.keychain.set(KEY_NAME, password);
+        this.inKeychain = true;
+        return true;
+      } catch {
+        // fall through to this session only
+      }
+    }
+    this.sessionPassword = password;
+    return true;
+  }
+
   async disconnect(): Promise<MailStatus> {
     this.sessionPassword = null;
     this.inKeychain = false;

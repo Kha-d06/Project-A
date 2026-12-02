@@ -646,6 +646,12 @@ fn command_centre_interface() {
         ]
     );
     assert!(!labelled(&app, "zoom is using the camera now").is_empty());
+    // The clipboard card says whether the system's clipboard history could keep a copy (Linux fixture).
+    assert!(!labelled(
+        &app,
+        "A clipboard manager, if you use one, may keep its own copy of a secret even after Qalaa clears the clipboard."
+    )
+    .is_empty());
 
     // --- Email: connect with a masked password that's cleared once sent; results with warning signs first.
     let mail_json: serde_json::Value =

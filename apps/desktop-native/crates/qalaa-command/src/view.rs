@@ -1311,6 +1311,8 @@ pub struct PrivacyPageView {
     pub uses: Vec<(String, String)>,
     pub clipboard: String,
     pub clipboard_armed: bool,
+    /// Whether the system's clipboard history could still keep a copy, in plain words; "" when there's no clipboard.
+    pub clipboard_history: String,
     pub vault_url: String,
     pub aliases_url: String,
     pub web_note: String,
@@ -1388,6 +1390,12 @@ pub fn privacy_view(status: &PrivacyStatus, now: i64, lang: Lang) -> PrivacyPage
             None => (fill(lang, "priv.clip_on", &[("s", c.ttl_seconds.to_string())]), false),
         },
     };
+    let clipboard_history = match &status.clipboard {
+        Some(c) if c.supported && c.history_excluded => t(lang, "priv.clip_history_excluded").to_owned(),
+        Some(c) if c.supported && status.platform == "win32" => t(lang, "priv.clip_history_windows").to_owned(),
+        Some(c) if c.supported => t(lang, "priv.clip_history_other").to_owned(),
+        _ => String::new(),
+    };
     let (vault_url, aliases_url, web_note) = match &status.web {
         Some(w) => (w.vault.clone(), w.aliases.clone(), String::new()),
         None => (String::new(), String::new(), t(lang, "priv.web_https").to_owned()),
@@ -1399,6 +1407,7 @@ pub fn privacy_view(status: &PrivacyStatus, now: i64, lang: Lang) -> PrivacyPage
         uses,
         clipboard,
         clipboard_armed,
+        clipboard_history,
         vault_url,
         aliases_url,
         web_note,
@@ -1701,6 +1710,34 @@ mod tests {
         assert!(!view.locks[0].available && !view.watch.available);
         assert!(view.locks_note.contains("macOS"));
         assert!(view.vault_url.is_empty() && !view.web_note.is_empty());
+    }
+
+    #[test]
+    fn clipboard_history_is_described_honestly_per_system() {
+        let json: serde_json::Value = serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/privacy.json")).expect("fixture");
+        let status: qalaa_ipc::PrivacyStatus = serde_json::from_value(json["status"].clone()).expect("status");
+        let now = parse_iso("2026-11-25T12:05:00Z").expect("time");
+        // Linux fixture: no system history to exclude from; a clipboard manager may keep a copy.
+        assert!(privacy_view(&status, now, Lang::En).clipboard_history.contains("clipboard manager"));
+        // Windows, with Qalaa's own copies excluded from history and cloud sync.
+        let mut win = status.clone();
+        win.platform = "win32".into();
+        if let Some(c) = win.clipboard.as_mut() {
+            c.history_excluded = true;
+        }
+        let view = privacy_view(&win, now, Lang::En);
+        assert!(view.clipboard_history.contains("kept out of Windows clipboard history"));
+        // It never claims more than that: other apps' copies may still be kept.
+        assert!(view.clipboard_history.contains("may still be kept"));
+        // Windows without the exclusion (an older service): history may keep a copy.
+        if let Some(c) = win.clipboard.as_mut() {
+            c.history_excluded = false;
+        }
+        assert!(privacy_view(&win, now, Lang::Ar).clipboard_history.contains("Windows"));
+        // No clipboard: nothing to say.
+        let mut none = status.clone();
+        none.clipboard = None;
+        assert!(privacy_view(&none, now, Lang::En).clipboard_history.is_empty());
     }
 
     #[test]

@@ -186,3 +186,30 @@ it("mail replies match the fixture the Rust client decodes", async () => {
   if (process.env.UPDATE_FIXTURES) await writeFile(MAIL_FIXTURE, `${JSON.stringify(fixture, null, 2)}\n`);
   expect(JSON.parse(await readFile(MAIL_FIXTURE, "utf8"))).toEqual(JSON.parse(JSON.stringify(fixture)));
 });
+
+describe("a password saved by the classic app moves into the keychain", () => {
+  it("is taken once, keeps the account and results, and never replaces a stored password", async () => {
+    const { svc, keychain } = await service();
+    await svc.connect({ host: "imap.example.com", port: 993, user: "me@example.com", password: SECRET });
+    const before = await svc.status();
+    // A password is already in the keychain: the old one is ignored.
+    expect(await svc.adoptPassword("older-password")).toBe(false);
+    expect(keychain.store.get("mail-password")).toBe(SECRET);
+    // Nothing in the keychain yet (an account first connected in the classic app).
+    keychain.store.clear();
+    const fresh = await service(keychain);
+    expect(await fresh.svc.adoptPassword("from-safe-storage")).toBe(true);
+    expect(keychain.store.get("mail-password")).toBe("from-safe-storage");
+    expect((await fresh.svc.status()).keychain).toBe(true);
+    expect(before.results.length).toBeGreaterThan(0);
+  });
+
+  it("without a keychain it lasts this session only; bad input is refused", async () => {
+    const { svc, keychain } = await service(memoryKeychain(false));
+    expect(await svc.adoptPassword("line1\nline2")).toBe(false);
+    expect(await svc.adoptPassword("")).toBe(false);
+    expect(await svc.adoptPassword("from-safe-storage")).toBe(true);
+    expect(keychain.store.size).toBe(0);
+    expect(await svc.status()).toMatchObject({ keychain: false });
+  });
+});

@@ -75,8 +75,40 @@ export function digest(text: string): string {
 export interface ClipboardIo {
   read(): Promise<string | null>;
   clear(): Promise<void>;
-  /** Puts text on the clipboard (Qalaa's own "copy secret"). */
+  /** Puts text on the clipboard. */
   write(text: string): Promise<void>;
+  /**
+   * Puts a secret on the clipboard marked so the system's clipboard history and
+   * cloud clipboard skip it, where the system offers that (Windows). Absent
+   * elsewhere: callers fall back to write() and say the secret may be kept.
+   */
+  writeSecret?(text: string): Promise<void>;
+}
+
+/**
+ * Windows: the secret as a DataObject with the formats Windows documents for
+ * clipboard managers. `ExcludeClipboardContentFromMonitorProcessing` (any
+ * value) keeps it from clipboard monitors, including Clipboard history and
+ * cloud sync; `CanIncludeInClipboardHistory` and `CanUploadToCloudClipboard`
+ * set to DWORD 0 say the same to each of them. The text arrives on standard
+ * input as UTF-8 (never in the command line), and stays on the clipboard after
+ * PowerShell exits.
+ */
+export const WINDOWS_SECRET_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "[Console]::InputEncoding=[Text.Encoding]::UTF8",
+  "$t=[Console]::In.ReadToEnd()",
+  "Add-Type -AssemblyName System.Windows.Forms",
+  "$d=New-Object System.Windows.Forms.DataObject",
+  "$d.SetData([System.Windows.Forms.DataFormats]::UnicodeText,$t)",
+  "foreach($f in 'ExcludeClipboardContentFromMonitorProcessing','CanIncludeInClipboardHistory','CanUploadToCloudClipboard'){$d.SetData($f,(New-Object System.IO.MemoryStream(,[byte[]](0,0,0,0))))}",
+  "[System.Windows.Forms.Clipboard]::SetDataObject($d,$true)",
+].join("; ");
+
+/** How clipboard tools are run; replaced in tests. */
+export interface ClipboardProcesses {
+  run(command: string, args: string[], input?: string): Promise<string>;
+  feed(command: string, args: string[], input: string): Promise<void>;
 }
 
 function run(command: string, args: string[], input?: string): Promise<string> {
@@ -112,7 +144,11 @@ function feed(command: string, args: string[], input: string): Promise<void> {
 }
 
 /** The system clipboard via the platform's own tools; null where none is available. */
-export function systemClipboard(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): ClipboardIo | null {
+export function systemClipboard(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, processes: ClipboardProcesses = { run, feed }): ClipboardIo | null {
+  return platformClipboard(platform, env, processes.run, processes.feed);
+}
+
+function platformClipboard(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, run: ClipboardProcesses["run"], feed: ClipboardProcesses["feed"]): ClipboardIo | null {
   if (platform === "darwin") {
     return { read: () => run("pbpaste", []).catch(() => null), clear: () => feed("pbcopy", [], ""), write: (t) => feed("pbcopy", [], t) };
   }
@@ -122,6 +158,7 @@ export function systemClipboard(platform: NodeJS.Platform = process.platform, en
       read: () => ps("Get-Clipboard -Raw").catch(() => null),
       clear: () => ps("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear()").then(() => undefined),
       write: (t) => feed("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", "$input | Set-Clipboard"], t),
+      writeSecret: (t) => feed("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_SECRET_SCRIPT], t),
     };
   }
   if (platform === "linux") {

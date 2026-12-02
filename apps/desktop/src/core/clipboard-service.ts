@@ -17,6 +17,12 @@ export interface ClipboardStatus {
   enabled: boolean;
   ttlSeconds: number;
   armed: { kind: SecretKind; expiresAt: string; remainingMs: number } | null;
+  /**
+   * Secrets Qalaa copies itself are marked so the system's clipboard history
+   * and cloud clipboard skip them (Windows). False: the system may keep a copy
+   * in its history even after Qalaa clears the clipboard.
+   */
+  historyExcluded: boolean;
 }
 
 interface Armed {
@@ -69,6 +75,7 @@ export class ClipboardService {
       enabled: this.enabled,
       ttlSeconds: this.ttlSeconds,
       armed: this.armed ? { kind: this.armed.kind, expiresAt: new Date(this.armed.expiresAt).toISOString(), remainingMs: Math.max(0, this.armed.expiresAt - now) } : null,
+      historyExcluded: typeof this.io?.writeSecret === "function",
     };
   }
 
@@ -89,7 +96,7 @@ export class ClipboardService {
   async copySecret(text: unknown): Promise<ClipboardStatus> {
     if (!this.io) throw new IpcError("unavailable", "The clipboard can't be reached on this system.");
     if (typeof text !== "string" || !text || text.length > 16 * 1024) throw new IpcError("bad_params", "Expected the text to copy.");
-    await this.io.write(text);
+    await (this.io.writeSecret ? this.io.writeSecret(text) : this.io.write(text));
     const hash = digest(text);
     this.lastSeen = hash;
     this.arm(hash, classifySecret(text) ?? "copied_from_qalaa");

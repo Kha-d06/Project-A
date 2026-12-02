@@ -73,8 +73,18 @@ by default.
   as tested geometry but isn't wired to dragging; the ask box and the VPN,
   camera/mic, SafePay and TOTP actions wait for those service methods.
 
-- Only Home and About are native. Actions that open other views say they are
-  still in the classic app.
+- Native today: Home, Scan, Quarantine, Protection, Security posture, Privacy,
+  Email, Browsing check, Home network, VPN, Ports, Credentials, Behaviour,
+  Brokers and About. Posture, Privacy, Email and Browsing check run on the same
+  services in both hosts (`apps/desktop/src/core/feature-services.ts`), so the
+  classic window and the native one share their state, files and keychain entry.
+- Still only in the classic app, so Electron can't be removed yet: the system
+  monitor and process explorer; the tools tab (clean-up and junk, file
+  shredder, deep check, startup manager list, program firewall blocking);
+  security reports and the security log; scan history; and Settings (linking
+  the account, backups, schedules, updates, appearance, language). The
+  auto-updater also lives in the Electron shell. Each needs its handlers moved
+  into `src/core` and a native view before the shell can go.
 - Fonts: the window asks for IBM Plex Sans and falls back to the system font;
   the font files are not bundled yet. Tabular numerals are not set yet.
 - Right-to-left: alignment and the order of the main regions are mirrored by

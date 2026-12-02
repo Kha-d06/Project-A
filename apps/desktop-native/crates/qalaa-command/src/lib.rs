@@ -563,6 +563,7 @@ pub fn set_privacy(app: &App, view: &PrivacyPageView) {
     app.set_priv_uses(ModelRc::from(Rc::new(VecModel::from(pairs(&view.uses)))));
     app.set_priv_clip_text(view.clipboard.clone().into());
     app.set_priv_clip_armed(view.clipboard_armed);
+    app.set_priv_clip_history(view.clipboard_history.clone().into());
     app.set_priv_vault_url(view.vault_url.clone().into());
     app.set_priv_aliases_url(view.aliases_url.clone().into());
     app.set_priv_web_note(view.web_note.clone().into());

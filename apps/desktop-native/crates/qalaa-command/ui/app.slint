@@ -215,6 +215,7 @@ export component App inherits Window {
     in property <[DeepRow]> priv-uses;
     in property <string> priv-clip-text;
     in property <bool> priv-clip-armed: false;
+    in property <string> priv-clip-history;
     in property <string> priv-vault-url;
     in property <string> priv-aliases-url;
     in property <string> priv-web-note;
@@ -1294,6 +1295,7 @@ export component App inherits Window {
                             spacing: 10px;
                             Heading { text: labels.priv-clipboard; }
                             Text { text: priv-clip-text; color: priv-clip-armed ? Theme.active : Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; accessible-role: text; accessible-label: priv-clip-text; }
+                            if priv-clip-history != "": Muted { text: priv-clip-history; font-size: 12px; accessible-role: text; accessible-label: priv-clip-history; }
                             if priv-clip-armed: HorizontalLayout {
                                 alignment: Theme.rtl ? end : start;
                                 Button { text: labels.priv-clear; enabled: !busy; clicked => { root.priv-action("clear", ""); } }

@@ -27,6 +27,7 @@
       "supported": true,
       "enabled": true,
       "ttlSeconds": 30,
+      "historyExcluded": false,
       "armed": {
         "kind": "api_token",
         "expiresAt": "2026-11-25T12:00:30.000Z",

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ClipboardService, type Clock } from "../src/core/clipboard-service";
 import { createHandlers } from "../src/core/handlers";
-import { classifySecret, entropy, systemClipboard } from "../src/engine/clipboard";
+import { classifySecret, entropy, systemClipboard, WINDOWS_SECRET_SCRIPT } from "../src/engine/clipboard";
 
 describe("recognising secrets", () => {
   it("flags keys, tokens and .env lines by shape", () => {
@@ -124,5 +124,57 @@ describe("clipboard service", () => {
     expect(service.status().supported).toBe(false);
     await service.poll();
     await expect(service.copySecret("x")).rejects.toThrow(/can't be reached/);
+  });
+});
+
+describe("Windows clipboard history and cloud clipboard", () => {
+  function recorder() {
+    const calls: { command: string; args: string[]; input: string | undefined }[] = [];
+    return {
+      calls,
+      processes: {
+        run: async (command: string, args: string[], input?: string) => (calls.push({ command, args, input }), ""),
+        feed: async (command: string, args: string[], input: string) => void calls.push({ command, args, input }),
+      },
+    };
+  }
+
+  it("a secret Qalaa copies carries the three exclusion formats; the text goes on stdin, never in the command line", async () => {
+    const { calls, processes } = recorder();
+    const io = systemClipboard("win32", {}, processes)!;
+    const secret = "pässwörd-سر-482913";
+    await io.writeSecret!(secret);
+    expect(calls).toHaveLength(1);
+    const [call] = calls;
+    expect(call!.command).toBe("powershell.exe");
+    expect(call!.args).toEqual(["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_SECRET_SCRIPT]);
+    expect(call!.input).toBe(secret);
+    expect(call!.args.join(" ")).not.toContain("482913");
+    for (const format of ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]) {
+      expect(WINDOWS_SECRET_SCRIPT).toContain(format);
+    }
+    // DWORD 0 for "don't include" / "don't upload"; UTF-8 so non-ASCII secrets survive; kept after exit.
+    expect(WINDOWS_SECRET_SCRIPT).toContain("[byte[]](0,0,0,0)");
+    expect(WINDOWS_SECRET_SCRIPT).toContain("[Console]::InputEncoding=[Text.Encoding]::UTF8");
+    expect(WINDOWS_SECRET_SCRIPT).toContain("SetDataObject($d,$true)");
+  });
+
+  it("ordinary copies aren't marked; other systems have no history exclusion to offer", () => {
+    expect(systemClipboard("darwin", {})!.writeSecret).toBeUndefined();
+    expect(systemClipboard("linux", { WAYLAND_DISPLAY: "wayland-0" })!.writeSecret).toBeUndefined();
+    expect(systemClipboard("win32", {})!.writeSecret).toBeTypeOf("function");
+  });
+
+  it("the service uses the excluded write for secrets only, and reports whether exclusion applies", async () => {
+    const f = fakes();
+    const secretWrites: string[] = [];
+    const service = new ClipboardService({ ...f.io, writeSecret: async (t: string) => void secretWrites.push(t) }, () => {}, f.clock);
+    expect(service.status().historyExcluded).toBe(true);
+    await service.copySecret("482913");
+    await service.copyPlain("alias@example.org");
+    expect(secretWrites).toEqual(["482913"]);
+    expect(f.writes).toEqual(["alias@example.org"]);
+    const plain = new ClipboardService(fakes().io, () => {}, fakes().clock);
+    expect(plain.status().historyExcluded).toBe(false);
   });
 });

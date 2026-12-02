@@ -24,19 +24,16 @@ import { isDue, nextSlot } from "./engine/schedule";
 import { verifyDownloadedUpdate } from "./engine/release-verify";
 import { type UpdateState, feedUrl, installKind, isNewer, versionFromManifest } from "./engine/updates";
 import {
-  type DeviceUse,
   type FirewallStatus,
   type ListeningPort,
   type StartupItem,
   cameraAndMicrophoneUse,
   firewallStatus,
   listeningPorts,
-  newUses,
   startupItems,
 } from "./engine/security";
 import { pendingUpdates, wifiStatus } from "./engine/system";
 import { diskEncryption } from "./engine/encryption";
-import { type HistoryReport, checkHistory } from "./engine/history";
 import { type ProcessConcern, concernsFor, groupByExecutable, listProcesses } from "./engine/processes";
 import * as vpn from "./engine/vpn";
 import * as monitor from "./engine/monitor";
@@ -69,9 +66,15 @@ import { isDirectory, walk } from "./engine/walk";
 import { type DecoyRecord, DropWatcher, RemovableWatcher, executableDropFolders, isExcluded, isSilent, looksRunnable, persistenceFolders, plantDecoys, removableMounts, silentUntilFrom, tamperedDecoys } from "./engine/protection";
 import { parseDesktopEntry, parseLaunchPlist, startupWarnings } from "./engine/security";
 import * as tools from "./engine/tools";
-import * as mail from "./engine/mail";
 import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { ClipboardService, POLL_MS } from "./core/clipboard-service";
+import { systemClipboard } from "./engine/clipboard";
+import type { BrowsingService } from "./core/browsing-service";
+import { createBrowsingService, createMailService, createPostureService, createPrivacyService } from "./core/feature-services";
+import type { MailService } from "./core/mail-service";
+import type { PostureService } from "./core/posture-service";
+import type { PrivacyService } from "./core/privacy-service";
+import { runElevated } from "./core/listener-service";
 import { CredentialGuardService, pollMs as credentialPollMs } from "./core/credential-guard-service";
 import { SafePayService } from "./core/safepay-service";
 import { AliasService } from "./core/alias-service";
@@ -122,17 +125,14 @@ let remote: RemoteAgent;
 let personalFolders: string[] = [];
 const accountFile = () => join(dataDir(), "account.json");
 const backupKeyFile = () => join(dataDir(), "backup-key.bin");
-const mailFile = () => join(dataDir(), "mail.json");
-const mailKeyFile = () => join(dataDir(), "mail-key.bin");
-interface MailConfig {
-  account: mail.MailAccount | null;
-  watch: boolean;
-  state: mail.MailState;
-}
-let mailConfig: MailConfig = { account: null, watch: false, state: { ...mail.EMPTY_STATE } };
-/** Used only when the system keychain is unavailable; lost when the app quits. */
-let sessionMailPassword: string | null = null;
-let mailChecking = false;
+/** Where earlier versions kept the email password (Electron safeStorage); moved to the keychain at start. */
+const legacyMailKeyFile = () => join(dataDir(), "mail-key.bin");
+// Posture, Privacy, Email and Browsing check: the same services the background
+// service runs (core/feature-services.ts), built in start().
+let postureService: PostureService;
+let privacyService: PrivacyService;
+let mailService: MailService;
+let browsingService: BrowsingService;
 let scanning = false;
 let backingUp = false;
 /** Used only when the system keychain is unavailable; lost when the app quits. */
@@ -140,16 +140,12 @@ let sessionBackupPassword: string | null = null;
 let lastFirewall: FirewallStatus | null = null;
 let lastPorts: ListeningPort[] | null = null;
 let lastStartup: StartupItem[] = [];
-let deviceUses: DeviceUse[] = [];
-const deviceUseLog: { at: string; device: DeviceUse["device"]; app: string }[] = [];
-let privacyTimer: NodeJS.Timeout | null = null;
 let updateState: UpdateState = { state: "idle" };
 /** The version whose download passed the signed-manifest check, if any. */
 let verifiedUpdate: string | null = null;
 const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
 // Executable scan results, reused while the file is unchanged (path → size+mtime).
 const programCache = new Map<string, { stamp: string; verdict: ScanResult["verdict"]; title: string | null }>();
-let lastHistoryReport: HistoryReport | null = null;
 // System monitor: sampled only while its screen is open.
 const MONITOR_MS = 2000;
 const MONITOR_HISTORY = 90;
@@ -166,7 +162,6 @@ let dropWatcher: DropWatcher | null = null;
 let persistenceWatcher: DropWatcher | null = null;
 let decoys: DecoyRecord = {};
 let decoyKey = "";
-let disabledStartup: tools.DisabledStartup[] = [];
 /** Paths the person picked in a system dialog for shredding or firewall blocking, this session only. */
 const pickedPaths = new Set<string>();
 const decoyFile = () => join(dataDir(), "decoys.json");
@@ -179,7 +174,6 @@ let ransomwareBurst: RansomwareBurst | null = null;
 const haltedPids = new Map<number, { reason: string; files: number; at: string }>();
 const onAccessSocket = () => join(dataDir(), "onaccess.sock");
 const onAccessHelper = () => join(__dirname, "onaccessd.py");
-const disabledStartupFile = () => join(dataDir(), "startup-disabled.json");
 const excluded = (path: string) => isExcluded(path, settings.exclusions);
 const silent = () => isSilent(settings.silentUntil);
 
@@ -217,22 +211,17 @@ function startTelemetry() {
 }
 
 async function postureCheck() {
-  const [firewall, encryption, updates, ports, startup] = await Promise.all([
-    firewallStatus(),
-    diskEncryption(),
-    pendingUpdates().catch(() => null),
-    listeningPorts(),
-    startupItems().catch(() => []),
-  ]);
-  lastPosture = await posture({
-    firewall: firewall.state,
-    encryption: encryption.state,
-    pendingUpdates: updates ? updates.updates.length : null,
-    riskyPorts: ports ? ports.filter((p) => p.exposed && p.risk).length : null,
-    suspiciousStartup: startup.filter((item) => item.warnings.length).length,
-  });
+  const checked = await postureService.check();
+  lastPosture = checked.posture;
+  if (!lastPosture) throw new Error("The security posture check didn't complete.");
   logEvent("posture", lastPosture.score !== null && lastPosture.score < 60 ? "warning" : "info", `Security posture checked: ${lastPosture.score ?? "?"}/100`);
   return lastPosture;
+}
+
+/** The interface language: the person's choice, or the system's. */
+function uiLanguage(): "en" | "ar" {
+  if (settings.language === "en" || settings.language === "ar") return settings.language;
+  return app.getLocale().toLowerCase().startsWith("ar") ? "ar" : "en";
 }
 
 /** Saves text, or a PDF printed from HTML, where the person chooses. */
@@ -496,36 +485,16 @@ async function installedApps(): Promise<utilities.InstalledApp[]> {
   }
 }
 
-/** Camera / microphone block state and controls. */
+
+/** Camera / microphone locks, in the classic renderer's shape, from the shared privacy service. */
 async function privacyBlockStatus() {
-  const supported = privacyBlock.privacyBlockSupported();
-  if (!supported) return { supported: false, camera: "unsupported" as const, microphone: "unsupported" as const };
-  if (process.platform === "win32") {
-    const read = (device: privacyBlock.Device) =>
-      new Promise<privacyBlock.BlockState>((resolve) => {
-        execFile("reg.exe", privacyBlock.windowsRegQueryArgs(device), { windowsHide: true, timeout: 10_000 }, (_e, out) => resolve(privacyBlock.parseWindowsConsent(String(out))));
-      });
-    return { supported: true, camera: await read("camera"), microphone: await read("microphone") };
-  }
-  return {
-    supported: true,
-    camera: await privacyBlock.linuxState(await privacyBlock.cameraNodes()),
-    microphone: await privacyBlock.linuxState(await privacyBlock.micNodes()),
-  };
+  const { locks } = await privacyService.status();
+  return { supported: locks.supported, camera: locks.camera, microphone: locks.microphone };
 }
 
 async function setPrivacyBlock(device: privacyBlock.Device, block: boolean) {
-  if (!privacyBlock.privacyBlockSupported()) return { error: "Blocking the camera and microphone isn't available on this system." };
   try {
-    if (process.platform === "win32") {
-      await new Promise<void>((resolve, reject) =>
-        execFile("reg.exe", privacyBlock.windowsRegSetArgs(device, !block), { windowsHide: true, timeout: 10_000 }, (e) => (e ? reject(e) : resolve())),
-      );
-    } else {
-      const nodes = device === "camera" ? await privacyBlock.cameraNodes() : await privacyBlock.micNodes();
-      if (!nodes.length) return { error: "No camera or microphone device was found." };
-      await pkexec(privacyBlock.linuxBlockScript(nodes, block));
-    }
+    await privacyService.setLock({ device, block });
     logEvent("privacy", "info", `${device} ${block ? "blocked" : "allowed"}`);
     return await privacyBlockStatus();
   } catch (error) {
@@ -724,7 +693,7 @@ async function securityCheck() {
     firewall,
     ports,
     startup: startup.map((item) => ({ ...item, isNew: !known.has(item.id) })),
-    deviceUse: { ...use, log: deviceUseLog },
+    deviceUse: { ...use, log: (await privacyService.status()).log },
     encryption,
     checkedAt: new Date().toISOString(),
   };
@@ -763,17 +732,9 @@ async function processCheck() {
 }
 
 /** Downloads the threat list from the linked server and compares it with recent
- * browser history on this computer. No history is sent. */
+ * browser history on this computer (the shared browsing service). No history is sent. */
 async function historyCheck(days: number) {
-  if (!account) throw new Error("Link this computer to your Qalaa account first (Settings), so it can download the list of dangerous sites.");
-  const response = await fetch(`${account.server.replace(/\/$/, "")}/api/v1/devices/blocklist`, {
-    headers: { Accept: "application/json", Authorization: `Bearer ${account.token}` },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok) throw new Error(`Could not download the list of dangerous sites (the server answered ${response.status}).`);
-  const list = (await response.json()) as { hosts: string[]; urls?: string[] };
-  lastHistoryReport = await checkHistory({ hosts: list.hosts ?? [], urls: list.urls ?? [] }, days);
-  return lastHistoryReport;
+  return (await browsingService.checkHistory({ days })).history;
 }
 
 /** Read the Endpoint host from the saved tunnel, for the kill switch. */
@@ -902,105 +863,35 @@ function applyVpnAutoConnect() {
   void tick();
 }
 
-async function watchDeviceUse() {
-  const { uses } = await cameraAndMicrophoneUse();
-  const started = newUses(deviceUses, uses);
-  deviceUses = uses;
-  for (const use of started) {
-    deviceUseLog.unshift({ at: new Date().toISOString(), device: use.device, app: use.app });
-    notify(use.device === "camera" ? "Camera turned on" : "Microphone in use", `${use.app} is using your ${use.device}.`);
-  }
-  deviceUseLog.splice(50);
-  if (started.length) send("device-use", { uses, log: deviceUseLog });
-}
-
+/** The camera/microphone watch runs in the shared privacy service; this keeps it matching the setting. */
 function applyPrivacyWatch() {
-  if (privacyTimer) clearInterval(privacyTimer);
-  privacyTimer = null;
-  // macOS shows its own camera and microphone indicators and does not let other apps see who is recording.
-  if (!settings.privacyWatch || process.platform === "darwin") return;
-  void watchDeviceUse();
-  privacyTimer = setInterval(() => void watchDeviceUse(), 5000);
-  privacyTimer.unref();
+  privacyService?.applyWatch();
 }
 
-// --- Mailbox scanning ------------------------------------------------------------
+// --- Mailbox scanning (the shared mail service) -----------------------------------
 
-async function storedMailPassword(): Promise<string | null> {
-  if (sessionMailPassword) return sessionMailPassword;
+/** Moves a password an earlier version saved with safeStorage into the system keychain. */
+async function adoptLegacyMailPassword() {
   try {
-    if (!safeStorage.isEncryptionAvailable()) return null;
-    return safeStorage.decryptString(await readFile(mailKeyFile()));
+    if (!safeStorage.isEncryptionAvailable()) return;
+    const password = safeStorage.decryptString(await readFile(legacyMailKeyFile()));
+    await mailService.adoptPassword(password);
+    // Kept only if the keychain couldn't take it (then it's this session's copy).
+    if ((await mailService.status()).keychain) await rm(legacyMailKeyFile(), { force: true });
   } catch {
-    return null;
+    // no earlier password
   }
 }
 
-/** The interface language: the person's choice, or the system's. */
-function uiLanguage(): "en" | "ar" {
-  if (settings.language === "en" || settings.language === "ar") return settings.language;
-  return app.getLocale().toLowerCase().startsWith("ar") ? "ar" : "en";
-}
-
-async function mailStatus() {
-  return {
-    account: mailConfig.account,
-    watch: mailConfig.watch,
-    checking: mailChecking,
-    hasPassword: Boolean(await storedMailPassword()),
-    keychain: safeStorage.isEncryptionAvailable(),
-    lastCheck: mailConfig.state.lastCheck,
-    lastError: mailConfig.state.lastError,
-    results: mailConfig.state.results,
-  };
-}
-
-async function checkMail(): Promise<Awaited<ReturnType<typeof mailStatus>>> {
-  const password = await storedMailPassword();
-  if (!mailConfig.account || !password || mailChecking) return mailStatus();
-  mailChecking = true;
+/** The service's errors for "nothing to check yet" keep the classic renderer's quiet answer. */
+async function quietMail(work: () => Promise<unknown>) {
   try {
-    const { state, added } = await mail.scanInbox(mailConfig.account, password, mailConfig.state, settings.serverUrl, { lang: uiLanguage() });
-    mailConfig = { ...mailConfig, state };
-    await saveJson(mailFile(), mailConfig);
-    const worrying = mail.worrying(added);
-    const first = worrying[0];
-    if (first) {
-      notify(
-        worrying.length === 1 ? "An email shows warning signs" : `${worrying.length} emails show warning signs`,
-        `${first.subject || "(no subject)"} · ${first.findings[0]?.title ?? first.summary}`,
-      );
-    }
-  } finally {
-    mailChecking = false;
-  }
-  return mailStatus();
-}
-
-async function connectMail(input: Record<string, unknown>, password: string) {
-  try {
-    const accountIn = mail.sanitizeAccount(input);
-    if (!password) return { error: "Enter the password or app password." };
-    if (safeStorage.isEncryptionAvailable()) {
-      await writeFile(mailKeyFile(), safeStorage.encryptString(password), { mode: 0o600 });
-      sessionMailPassword = null;
-    } else {
-      sessionMailPassword = password;
-    }
-    mailConfig = { account: accountIn, watch: mailConfig.watch, state: { ...mail.EMPTY_STATE } };
-    await saveJson(mailFile(), mailConfig);
-    return await checkMail();
+    await work();
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    const code = (error as { code?: string }).code;
+    if (code !== "not_set_up" && code !== "no_password" && code !== "bad_params") throw error;
   }
-}
-
-async function disconnectMail() {
-  sessionMailPassword = null;
-  await rm(mailKeyFile(), { force: true });
-  mailConfig = { account: null, watch: false, state: { ...mail.EMPTY_STATE } };
-  await saveJson(mailFile(), mailConfig);
-  return mailStatus();
+  return mailService.status();
 }
 
 // --- Backups ---------------------------------------------------------------------
@@ -1242,6 +1133,21 @@ async function status() {
 
 let coreIpc: IpcServer | null = null;
 const coreEmit: Emit = (event, payload) => coreIpc?.broadcast(event, payload);
+
+/** Alerts from the posture, privacy, email and browsing services. */
+function featureAlert(event: "alert", payload: unknown) {
+  coreEmit(event, payload);
+  const p = payload as { kind?: string; device?: string; app?: string; count?: number; subject?: string; matches?: number };
+  if (p.kind === "device_use") {
+    notify(p.device === "camera" ? "Camera turned on" : "Microphone in use", `${p.app ?? "A program"} is using your ${p.device ?? "camera"}.`);
+    void privacyService.status().then((s) => send("device-use", { uses: s.inUse, log: s.log }));
+  } else if (p.kind === "mail") {
+    const n = p.count ?? 1;
+    notify(n === 1 ? "An email shows warning signs" : `${n} emails show warning signs`, p.subject || "(no subject)");
+  } else if (p.kind === "history") {
+    logEvent("browsing", "warning", `Browsing history: ${p.matches ?? 0} visit(s) to listed dangerous sites`);
+  }
+}
 let listenerService: ListenerService | null = null;
 let keyboardService: KeyboardService | null = null;
 let safeDnsService: SafeDnsService | null = null;
@@ -1309,6 +1215,18 @@ const electronHost: CoreHost = {
   get credentials() {
     return credentialService ?? undefined;
   },
+  get posture() {
+    return postureService;
+  },
+  get privacy() {
+    return privacyService;
+  },
+  get mail() {
+    return mailService;
+  },
+  get browsing() {
+    return browsingService;
+  },
   get safePay() {
     return safePayService ?? undefined;
   },
@@ -1355,6 +1273,8 @@ async function startCoreIpc() {
       read: async () => electronClipboard.readText(),
       clear: async () => electronClipboard.clear(),
       write: async (text) => electronClipboard.writeText(text),
+      // Windows: secrets Qalaa copies go on with the history and cloud-clipboard exclusion formats.
+      ...(process.platform === "win32" ? { writeSecret: systemClipboard("win32")?.writeSecret } : {}),
     },
     coreEmit,
   );
@@ -1494,29 +1414,24 @@ function registerIpc() {
   // --- Tools ------------------------------------------------------------------------------
   // The person's real home: startup entries, browser profiles and caches live there.
   const homeDir = () => homedir();
+  // Switching startup entries off and on: the shared posture service (one list of switched-off entries).
   ipcMain.handle("startup-list", () => ({
     active: lastStartup.map((item) => ({ ...item, canSwitchOff: tools.canSwitchOff(item, process.platform, homeDir()) })),
-    disabled: disabledStartup,
+    disabled: postureService.status().disabledStartup,
   }));
   ipcMain.handle("startup-off", async (_event, id: unknown) => {
-    const item = lastStartup.find((entry) => entry.id === id);
-    if (!item) throw new Error("That entry is no longer listed. Check again.");
-    const entry = await tools.switchOffStartup(item, process.platform, homeDir());
-    disabledStartup = [entry, ...disabledStartup.filter((d) => d.id !== entry.id)];
-    await saveJson(disabledStartupFile(), disabledStartup);
-    logEvent("startup", "info", `Switched off at startup: ${item.name}`);
+    const name = lastStartup.find((entry) => entry.id === id)?.name ?? String(id);
+    const after = await postureService.startupOff({ id });
+    logEvent("startup", "info", `Switched off at startup: ${name}`);
     await securityCheck();
-    return disabledStartup;
+    return after.disabledStartup;
   });
   ipcMain.handle("startup-on", async (_event, id: unknown) => {
-    const entry = disabledStartup.find((d) => d.id === id);
-    if (!entry) throw new Error("Unknown entry.");
-    await tools.switchOnStartup(entry);
-    disabledStartup = disabledStartup.filter((d) => d.id !== id);
-    await saveJson(disabledStartupFile(), disabledStartup);
-    logEvent("startup", "info", `Switched back on at startup: ${entry.name}`);
+    const name = postureService.status().disabledStartup.find((d) => d.id === id)?.name ?? String(id);
+    const after = await postureService.startupOn({ id });
+    logEvent("startup", "info", `Switched back on at startup: ${name}`);
     await securityCheck();
-    return disabledStartup;
+    return after.disabledStartup;
   });
   const junk = () => tools.junkCategories(process.platform, homeDir());
   ipcMain.handle("junk-measure", () => tools.measureJunk(junk()));
@@ -1547,7 +1462,7 @@ function registerIpc() {
     logEvent("shredder", "info", `Shredded ${totals.files} file(s)`);
     return totals;
   });
-  ipcMain.handle("extensions", () => tools.browserExtensions(process.platform, homeDir()));
+  ipcMain.handle("extensions", async () => (await browsingService.checkExtensions()).extensions?.items ?? []);
 
   // Terminal protection (Linux and macOS): the qalaa command and the bash/zsh hooks.
   ipcMain.handle("terminal-status", () => (process.platform === "win32" ? null : terminalStatus()));
@@ -1592,7 +1507,7 @@ function registerIpc() {
   });
   ipcMain.handle("process-check", () => processCheck());
   ipcMain.handle("history-check", (_event, days: unknown) => historyCheck(Math.min(90, Math.max(1, Number(days) || 30))));
-  ipcMain.handle("history-last", () => lastHistoryReport);
+  ipcMain.handle("history-last", async () => (await browsingService.status()).history);
   // Process explorer
   ipcMain.handle("explorer-list", () => explorer.processDetails());
   ipcMain.handle("explorer-inspect", async (_event, path: unknown) => {
@@ -1627,17 +1542,17 @@ function registerIpc() {
   ipcMain.handle("utilities-duplicates", () => findDuplicateFiles());
   ipcMain.handle("utilities-apps", () => installedApps());
   ipcMain.handle("privacy-block-status", () => privacyBlockStatus());
-  ipcMain.handle("mail-status", () => mailStatus());
-  ipcMain.handle("mail-connect", (_event, input: unknown, password: unknown) =>
-    connectMail(input && typeof input === "object" ? (input as Record<string, unknown>) : {}, typeof password === "string" ? password : ""),
-  );
-  ipcMain.handle("mail-disconnect", () => disconnectMail());
-  ipcMain.handle("mail-check", () => checkMail());
-  ipcMain.handle("mail-watch", async (_event, watch: unknown) => {
-    mailConfig = { ...mailConfig, watch: Boolean(watch) };
-    await saveJson(mailFile(), mailConfig);
-    return mailStatus();
+  ipcMain.handle("mail-status", () => mailService.status());
+  ipcMain.handle("mail-connect", async (_event, input: unknown, password: unknown) => {
+    try {
+      return await mailService.connect({ ...((input ?? {}) as Record<string, unknown>), password: typeof password === "string" ? password : "" });
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
   });
+  ipcMain.handle("mail-disconnect", () => mailService.disconnect());
+  ipcMain.handle("mail-check", () => quietMail(() => mailService.check()));
+  ipcMain.handle("mail-watch", (_event, watch: unknown) => quietMail(() => mailService.setWatch({ on: Boolean(watch) })));
   ipcMain.handle("privacy-block-set", (_event, device: unknown, block: unknown) => setPrivacyBlock(device === "microphone" ? "microphone" : "camera", Boolean(block)));
   ipcMain.handle("cfa-status", () => cfa.cfaStatus());
   ipcMain.handle("cfa-apply", async (_event, action: unknown, path: unknown) => {
@@ -1877,6 +1792,28 @@ async function start() {
     send("integrity-alert", integrity.state);
   });
   await integrity.load();
+  // Posture, Privacy, Email and Browsing check: built exactly as the background service builds them.
+  const features = {
+    platform: process.platform,
+    dataDir: dataDir(),
+    settings: () => settings,
+    async saveSettings(changes: Partial<DesktopSettings>) {
+      settings = { ...settings, ...changes };
+      await persistSettings();
+    },
+    emit: featureAlert,
+    elevate: (command: { command: string; args: string[] }) => runElevated(command),
+    integrity,
+    newKeyboards: () => keyboardService?.newCount() ?? 0,
+    clipboard: () => clipboardService?.status() ?? null,
+    language: () => uiLanguage(),
+  };
+  postureService = await createPostureService(features);
+  privacyService = createPrivacyService(features);
+  mailService = await createMailService(features);
+  browsingService = createBrowsingService(features);
+  await adoptLegacyMailPassword();
+  mailService.applyWatch();
   integrity.start();
   startTelemetry();
   registerIpc();
@@ -1891,7 +1828,6 @@ async function start() {
     onRansomware({ reasons: [`${tampered.length} hidden decoy file(s) were changed or deleted while Qalaa was not running`], examples: tampered.map((t) => t.path).slice(0, 5) });
   }
   await applyDecoys(true);
-  disabledStartup = await loadJson<tools.DisabledStartup[]>(disabledStartupFile(), []);
   const testDrives = process.env.QALAA_TEST_REMOVABLE_ROOT;
   removable = new RemovableWatcher(
     (mount) => void onRemovable(mount),
@@ -1910,11 +1846,6 @@ async function start() {
     if (settings.networkWatch && !silent() && !networkScanning) void runNetworkScan().catch(() => {});
   }, 6 * 60 * 60 * 1000).unref();
   setInterval(() => void updateSignatures(), SIGNATURE_REFRESH_MS).unref();
-  // Mailbox scanning: new mail every 15 minutes when the person turned it on.
-  mailConfig = { ...mailConfig, ...(await loadJson<Partial<MailConfig>>(mailFile(), {})) };
-  setInterval(() => {
-    if (mailConfig.watch && mailConfig.account && !silent()) void checkMail().catch(() => {});
-  }, 15 * 60 * 1000).unref();
 
   account = await loadAccount(accountFile());
   remote = new RemoteAgent({
@@ -1989,6 +1920,7 @@ if (!app.requestSingleInstanceLock()) {
     watcher?.close();
     ransomware?.close();
     remote?.stop();
-    if (privacyTimer) clearInterval(privacyTimer);
+    privacyService?.stop();
+    mailService?.stop();
   });
 }

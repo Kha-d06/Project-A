@@ -142,6 +142,8 @@ export class PostureService {
 
   async startupOff(params: unknown): Promise<PostureStatus> {
     const id = pathParam(params, "id");
+    // Not in the last check's list (another window listed it, or no check yet): look again.
+    if (!this.startupItems.some((s) => s.id === id)) this.startupItems = await this.deps.startup().catch(() => this.startupItems);
     const item = this.startupItems.find((s) => s.id === id);
     if (!item) throw new IpcError("not_found", "That entry is no longer listed. Check again.");
     if (!this.deps.canSwitchOff(item)) throw new IpcError("not_allowed", "This entry can only be changed with administrator tools.");

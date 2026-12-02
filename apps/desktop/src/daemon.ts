@@ -23,11 +23,11 @@ import { KeyboardService } from "./core/keyboard-service";
 import { ListenerService } from "./core/listener-service";
 import { ScanEngineService } from "./core/scan-engine-service";
 import { NetworkService } from "./core/network-service";
-import { PostureService } from "./core/posture-service";
-import { PrivacyService } from "./core/privacy-service";
-import { MailService } from "./core/mail-service";
-import { BrowsingService } from "./core/browsing-service";
-import { systemKeychain } from "./core/keychain";
+import type { BrowsingService } from "./core/browsing-service";
+import type { MailService } from "./core/mail-service";
+import type { PostureService } from "./core/posture-service";
+import type { PrivacyService } from "./core/privacy-service";
+import { type FeatureEnv, createBrowsingService, createMailService, createPostureService, createPrivacyService } from "./core/feature-services";
 import { VpnService } from "./core/vpn-service";
 import { ProtectionService, onAccessIdentity } from "./core/protection-service";
 import { HISTORY_LIMIT, ScanService } from "./core/scan-service";
@@ -58,16 +58,7 @@ import { pendingUpdates, wifiStatus } from "./engine/system";
 import { checkHttp, checkLineService } from "./engine/network/credentials";
 import { loadInventory, saveInventory } from "./engine/network/inventory";
 import { scanNetwork } from "./engine/network/scan";
-import { diskEncryption } from "./engine/encryption";
 import { IntegrityMonitor } from "./engine/integrity";
-import { posture } from "./engine/posture";
-import { cameraAndMicrophoneUse, firewallStatus, newUses, startupItems } from "./engine/security";
-import * as privacyBlock from "./engine/privacy-block";
-import * as mail from "./engine/mail";
-import { checkHistory } from "./engine/history";
-import { browserExtensions } from "./engine/tools";
-import { execFile } from "node:child_process";
-import { canSwitchOff, switchOffStartup, switchOnStartup, type DisabledStartup } from "./engine/tools";
 import * as vpn from "./engine/vpn";
 import * as vpnGuard from "./engine/vpn-guard";
 import { FolderWatcher } from "./engine/watcher";
@@ -234,90 +225,26 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     emit("alert", { kind: "integrity", files: changes.map((c) => c.path).slice(0, 5), count: changes.length });
   });
   await integrity.load();
-  const disabledStartupFile = join(dataDir, "startup-disabled.json");
-  const postureService = new PostureService({
+  // Posture, Privacy, Email and Browsing check: built the same way the classic app builds them.
+  const features: FeatureEnv = {
     platform: process.platform,
-    posture: (facts) => posture(facts),
-    firewall: () => firewallStatus(),
-    encryption: () => diskEncryption(),
-    pendingUpdates: async () => (await pendingUpdates())?.updates.length ?? null,
-    ports: () => listeningPorts(),
-    startup: () => startupItems(),
-    canSwitchOff: (item) => canSwitchOff(item),
-    switchOff: (item) => switchOffStartup(item),
-    switchOn: (entry) => switchOnStartup(entry),
-    knownStartup: () => settings.knownStartup,
-    async saveKnownStartup(ids) {
-      settings = { ...settings, knownStartup: ids };
+    dataDir,
+    settings: () => settings,
+    async saveSettings(changes) {
+      settings = { ...settings, ...changes };
       await saveSettings(settingsFile, settings);
     },
-    loadDisabled: async () => JSON.parse(await readFile(disabledStartupFile, "utf8")) as DisabledStartup[],
-    saveDisabled: (entries) => writeFile(disabledStartupFile, JSON.stringify(entries)),
+    emit,
+    elevate: (command) => runElevated(command),
     integrity,
     newKeyboards: () => keyboards.newCount(),
-  });
-  await postureService.load();
-  const privacy = new PrivacyService({
-    platform: process.platform,
-    locks: {
-      supported: () => privacyBlock.privacyBlockSupported(),
-      async state(device) {
-        if (process.platform === "win32") {
-          return new Promise((resolve) =>
-            execFile("reg.exe", privacyBlock.windowsRegQueryArgs(device), { windowsHide: true, timeout: 10_000 }, (_e, out) => resolve(privacyBlock.parseWindowsConsent(String(out)))),
-          );
-        }
-        return privacyBlock.linuxState(device === "camera" ? await privacyBlock.cameraNodes() : await privacyBlock.micNodes());
-      },
-      async set(device, block) {
-        if (process.platform === "win32") {
-          await new Promise<void>((resolve, reject) =>
-            execFile("reg.exe", privacyBlock.windowsRegSetArgs(device, !block), { windowsHide: true, timeout: 10_000 }, (e) => (e ? reject(e) : resolve())),
-          );
-          return;
-        }
-        const nodes = device === "camera" ? await privacyBlock.cameraNodes() : await privacyBlock.micNodes();
-        if (!nodes.length) throw new Error(`No ${device} was found on this computer.`);
-        await runElevated({ command: "pkexec", args: ["sh", "-c", privacyBlock.linuxBlockScript(nodes, block)] });
-      },
-    },
-    deviceUse: () => cameraAndMicrophoneUse(),
-    newUses: (before, now) => newUses(before, now),
-    watchOn: () => settings.privacyWatch,
-    async saveWatch(on) {
-      settings = { ...settings, privacyWatch: on };
-      await saveSettings(settingsFile, settings);
-    },
     clipboard: () => clipboard.status(),
-    serverUrl: () => settings.serverUrl,
-    emit,
-  });
-  const mailService = new MailService({
-    // The same file the classic app keeps the account (not the password) in.
-    file: join(dataDir, "mail.json"),
-    keychain: systemKeychain(process.platform, dataDir),
-    emptyState: mail.EMPTY_STATE,
-    sanitizeAccount: (input) => mail.sanitizeAccount(input),
-    scanInbox: (account, password, state) =>
-      mail.scanInbox(account, password, state, settings.serverUrl, { lang: settings.language === "ar" ? "ar" : "en" }),
-    worrying: (results) => mail.worrying(results),
-    emit,
-  });
-  await mailService.load();
-  const browsing = new BrowsingService({
-    account: () => loadAccount(join(dataDir, "account.json")),
-    async blocklist(account) {
-      const response = await fetch(`${account.server.replace(/\/$/, "")}/api/v1/devices/blocklist`, {
-        headers: { Accept: "application/json", Authorization: `Bearer ${account.token}` },
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok) throw new Error(`the server answered ${response.status}`);
-      return (await response.json()) as { hosts: string[]; urls: string[] };
-    },
-    checkHistory: (list, days) => checkHistory(list, days),
-    extensions: () => browserExtensions(),
-    emit,
-  });
+    language: () => (settings.language === "ar" ? "ar" : "en"),
+  };
+  const postureService = await createPostureService(features);
+  const privacy = createPrivacyService(features);
+  const mailService = await createMailService(features);
+  const browsing = createBrowsingService(features);
   const vpnService = new VpnService({
     platform: process.platform,
     tunnelFile: join(dataDir, `${vpn.CONNECTION_NAME}.conf`),

@@ -775,6 +775,10 @@ pub struct ClipboardStatus {
     pub enabled: bool,
     pub ttl_seconds: u32,
     pub armed: Option<ClipboardArmed>,
+    /// Secrets Qalaa copies are kept out of the system's clipboard history and
+    /// cloud clipboard (Windows). Absent from older services: treated as false.
+    #[serde(default)]
+    pub history_excluded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

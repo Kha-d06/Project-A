@@ -234,6 +234,10 @@ jobs:
         run: |
           npm ci
           QALAA_IPC_GATE_TEST="$GITHUB_WORKSPACE/apps/desktop-native/target/debug/qalaa-ipc-gate.exe" npx vitest run test/ipc-gate-windows.test.ts
+      - name: Clipboard history exclusion on a real Windows clipboard
+        working-directory: apps/desktop
+        shell: bash
+        run: npx vitest run test/clipboard-windows.test.ts
 
   thunderbird:
     runs-on: ubuntu-latest

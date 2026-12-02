@@ -29,7 +29,7 @@ function fakes(overrides: Partial<PrivacyDeps> = {}) {
     saveWatch: async (on) => {
       watch = on;
     },
-    clipboard: () => ({ supported: true, enabled: true, ttlSeconds: 30, armed: { kind: "api_token", expiresAt: "2026-11-25T12:00:30.000Z", remainingMs: 21000 } }),
+    clipboard: () => ({ supported: true, enabled: true, ttlSeconds: 30, historyExcluded: false, armed: { kind: "api_token", expiresAt: "2026-11-25T12:00:30.000Z", remainingMs: 21000 } }),
     serverUrl: () => "https://qalaa.example.org",
     emit: (_e, p) => events.push(p),
     now: () => Date.parse("2026-11-25T12:00:00Z"),

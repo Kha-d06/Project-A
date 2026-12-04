@@ -458,3 +458,20 @@ fn startup_fixture_decodes_and_round_trips() {
     let unsupported: StartupStatus = serde_json::from_value(json["unsupported"].clone()).expect("unsupported");
     assert!(!unsupported.supported && unsupported.mechanism.is_none() && unsupported.reason.is_some());
 }
+
+#[test]
+fn notifications_fixture_decodes_and_round_trips() {
+    use qalaa_ipc::{Notice, NotificationStatus};
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/notifications.json")).expect("json");
+    let notices: Vec<Notice> = serde_json::from_value(json["notices"].clone()).expect("notices");
+    assert_eq!(serde_json::to_value(&notices).expect("encodes"), json["notices"]);
+    let status: NotificationStatus = serde_json::from_value(json["status"].clone()).expect("status");
+    assert_eq!(serde_json::to_value(&status).expect("encodes"), json["status"]);
+    assert_eq!(notices[0].kind, "threat_quarantined");
+    assert_eq!(notices[0].severity, "critical");
+    assert_eq!(status.last_delivery.as_ref().map(|d| d.outcome.as_str()), Some("delivered"));
+    // Nothing that looks like a path leaves the service in a notice.
+    assert!(notices
+        .iter()
+        .all(|n| !serde_json::to_string(&n.values).expect("json").contains('/')));
+}

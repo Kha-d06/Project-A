@@ -44,12 +44,17 @@ export interface SafePayDeps {
   now?: () => number;
 }
 
+/** The same address again within this time opens no second browser. */
+export const DUPLICATE_MS = 5_000;
+
 const realStart = (command: string, args: string[]): Child => spawn(command, args, { stdio: "ignore", windowsHide: false, detached: false });
 
 export class SafePayService {
   private sessions = new Map<string, SafePaySession & { profile: string }>();
   private browsers: Browser[] | null = null;
   private counter = 0;
+  /** The last launch, to recognise the same link handed over twice (some systems deliver it twice). */
+  private lastLaunch: { url: string; at: number; id: string } | null = null;
   private readonly tmp: string;
 
   constructor(private readonly deps: SafePayDeps) {
@@ -90,6 +95,12 @@ export class SafePayService {
     const { url: rawUrl, browser: wanted } = (params ?? {}) as { url?: unknown; browser?: unknown };
     const url = safeUrl(rawUrl);
     if (!url) throw new IpcError("bad_params", "SafePay opens web addresses only.");
+    const started = (this.deps.now ?? Date.now)();
+    const repeat = this.lastLaunch;
+    if (repeat && repeat.url === url && started - repeat.at < DUPLICATE_MS && this.sessions.has(repeat.id)) {
+      const { profile: _p, ...visible } = this.sessions.get(repeat.id)!;
+      return visible;
+    }
     const browsers = await this.installed();
     if (!browsers.length) throw new IpcError("unavailable", "No supported browser was found. Install Firefox, Chrome, Edge or Brave.");
     const browser = wanted === undefined ? browsers[0]! : browsers.find((b) => b.id === wanted);
@@ -112,6 +123,7 @@ export class SafePayService {
       throw new IpcError("unavailable", `Couldn't start ${browser.name}: ${error instanceof Error ? error.message : String(error)}`);
     }
     this.sessions.set(session.id, session);
+    this.lastLaunch = { url, at: started, id: session.id };
     let ended = false;
     const end = () => {
       if (ended) return;

@@ -1,0 +1,42 @@
+{
+  "notices": [
+    {
+      "kind": "threat_quarantined",
+      "severity": "critical",
+      "values": {
+        "verdict": "malicious"
+      },
+      "id": "nmx8tbgg00",
+      "at": "2026-12-04T10:00:00.000Z"
+    },
+    {
+      "kind": "listener",
+      "severity": "warning",
+      "values": {
+        "port": 4444
+      },
+      "id": "nmx8tbgg01",
+      "at": "2026-12-04T10:00:00.000Z"
+    },
+    {
+      "kind": "scan_threats",
+      "severity": "warning",
+      "values": {
+        "threats": 2,
+        "scanned": 120
+      },
+      "id": "nmx8tbgg02",
+      "at": "2026-12-04T10:00:00.000Z"
+    }
+  ],
+  "status": {
+    "level": "important",
+    "pending": 2,
+    "lastDelivery": {
+      "at": "2026-12-04T10:00:00.000Z",
+      "outcome": "delivered",
+      "detail": null
+    },
+    "suppressed": 0
+  }
+}

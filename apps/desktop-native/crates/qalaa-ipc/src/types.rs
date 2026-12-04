@@ -1511,6 +1511,40 @@ pub struct StartupStatus {
     pub reason: Option<String>,
 }
 
+/// A desktop notification the service decided to raise (`notify` event, `notifications.take`).
+/// `values` hold only counts and short titles; the app writes the words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub id: String,
+    pub kind: String,
+    /// critical, warning or info.
+    pub severity: String,
+    pub values: serde_json::Map<String, serde_json::Value>,
+    pub at: String,
+}
+
+/// What the operating system said about the last notice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeDelivery {
+    pub at: String,
+    /// delivered, denied, unsupported or failed.
+    pub outcome: String,
+    pub detail: Option<String>,
+}
+
+/// `notifications.get` / `notifications.set` / `notifications.report`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationStatus {
+    /// all, important or off.
+    pub level: String,
+    pub pending: u32,
+    pub last_delivery: Option<NoticeDelivery>,
+    pub suppressed: u32,
+}
+
 /// A physical disk (`tools.storage`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

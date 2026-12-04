@@ -156,6 +156,21 @@ describe("SafePay service", () => {
     await expect(service.launch({ url: "file:///etc/passwd" })).rejects.toMatchObject({ code: "bad_params" });
   });
 
+  it("opens one browser when the same link is handed over twice", async () => {
+    const { service, started } = await setup();
+    const first = await service.launch({ url: "https://bank.example/" });
+    const again = await service.launch({ url: "https://bank.example/" });
+    expect(again.id).toBe(first.id);
+    expect(started).toHaveLength(1);
+    // A different address is a new session.
+    await service.launch({ url: "https://other.example/" });
+    expect(started).toHaveLength(2);
+    // Once the first browser closed, the same address opens a new one.
+    started[0]!.child.emit("exit", 0);
+    await service.launch({ url: "https://bank.example/" });
+    expect(started).toHaveLength(3);
+  });
+
   it("says so when no browser is installed", async () => {
     const { service } = await setup([]);
     expect(await service.status()).toMatchObject({ available: false, browsers: [] });

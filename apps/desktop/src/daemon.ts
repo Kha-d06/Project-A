@@ -12,11 +12,14 @@
 import { mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { startBackgroundLog } from "./core/daemon-log";
 import { homedir, hostname } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { existsSync } from "node:fs";
 
 import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { acquireInstanceLock } from "./core/instance-lock";
 import { StartupService } from "./core/startup-service";
+import { NotificationService } from "./core/notification-service";
+import { IntegrationService } from "./core/integration-service";
 import { EXIT_CONFIG, type LaunchCommand } from "./engine/startup";
 import { AliasService } from "./core/alias-service";
 import { BrokerService } from "./core/broker-service";
@@ -94,9 +97,17 @@ async function mtime(file: string): Promise<string | null> {
   }
 }
 
-export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService; remote: RemoteService; startup: StartupService }> {
+export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService; remote: RemoteService; startup: StartupService; notifications: NotificationService }> {
   const settingsFile = join(dataDir, "settings.json");
   const historyFile = join(dataDir, "history.json");
+  // Every event also passes the notification policy (core/notification-service.ts), which
+  // raises "notify" for the tray to deliver through the operating system.
+  const broadcast = emit;
+  let notifications: NotificationService | null = null;
+  emit = (event, payload) => {
+    broadcast(event, payload);
+    notifications?.observe(event, payload);
+  };
   let settings = await loadSettings(settingsFile, defaultSettings(join(homedir(), "Downloads"), [], hostname().slice(0, 80) || "This computer"));
   const signatures = new SignatureStore(join(dataDir, "signatures.json"));
   await signatures.open();
@@ -462,6 +473,15 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     reports,
     remote,
     startup: new StartupService({ platform: process.platform, command: launchCommand() }),
+    notifications: await (async () => {
+      notifications = new NotificationService({
+        file: join(dataDir, "notifications.json"),
+        silent: () => Boolean(settings.silentUntil && Date.parse(settings.silentUntil) > Date.now()),
+        emit: (event, payload) => broadcast(event, payload),
+      });
+      await notifications.load();
+      return notifications;
+    })(),
     async homeInput(): Promise<HomeInput> {
       const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
       return {
@@ -570,7 +590,10 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   checkListeners();
   setInterval(checkListeners, 60_000).unref();
   // Real-time protection: new-file watching, ransomware watch and decoys, on-access.
-  await host.protection.start().catch((error: unknown) => console.error(`Protection did not start: ${String(error)}`));
+  await host.protection.start().catch((error: unknown) => {
+    console.error(`Protection did not start: ${String(error)}`);
+    host.notifications.observe("service.problem", { area: "protection" });
+  });
   // Watch my network: the scheduled rescan, checked hourly, runs when the last scan is 6 hours old.
   setInterval(() => void host.network.tick().catch(() => undefined), 60 * 60_000).unref();
   // VPN auto-connect on untrusted Wi-Fi, when it's on.
@@ -635,6 +658,38 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   return server;
 }
 
+/** qalaa-tray installed next to this program, or QALAA_TRAY (absolute) for tests. Never searched on PATH. */
+function findTray(env: NodeJS.ProcessEnv = process.env): string | null {
+  const name = process.platform === "win32" ? "qalaa-tray.exe" : "qalaa-tray";
+  for (const candidate of [env.QALAA_TRAY, isSingleExecutable() ? join(dirname(process.execPath), name) : undefined]) {
+    if (candidate && isAbsolute(candidate) && existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** `--integration install|install-now|remove|status`: the tray at login and qalaa:// links; prints JSON. */
+async function integrationCommand(action: string): Promise<number> {
+  const integration = new IntegrationService({ platform: process.platform, tray: findTray() });
+  const actions: Record<string, () => Promise<unknown>> = {
+    install: () => integration.install(),
+    "install-now": () => integration.install({ startNow: true }),
+    remove: () => integration.remove(),
+    status: () => integration.status(),
+  };
+  const act = actions[action];
+  if (!act) {
+    console.error(`Unknown --integration action "${action}". Use install, install-now, remove or status.`);
+    return 2;
+  }
+  try {
+    console.log(JSON.stringify(await act(), null, 2));
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
 /** `--startup enable|enable-now|disable|remove|status`: for installers and troubleshooting; prints JSON. */
 async function startupCommand(action: string): Promise<number> {
   const startup = new StartupService({ platform: process.platform, command: launchCommand() });
@@ -663,7 +718,10 @@ if (require.main === module || isSingleExecutable()) {
   // A single executable also gets its own path as argv[1], so arguments start at 2 either way.
   const argv = process.argv.slice(2);
   const startupAt = argv.indexOf("--startup");
-  if (startupAt >= 0) {
+  const integrationAt = argv.indexOf("--integration");
+  if (integrationAt >= 0) {
+    void integrationCommand(argv[integrationAt + 1] ?? "").then((code) => process.exit(code));
+  } else if (startupAt >= 0) {
     void startupCommand(argv[startupAt + 1] ?? "").then((code) => process.exit(code));
   } else {
     if (argv.includes("--background")) startBackgroundLog(dataDirFor(process.platform, process.env));

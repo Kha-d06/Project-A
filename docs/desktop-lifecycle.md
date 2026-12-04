@@ -38,6 +38,61 @@ Over qalaa-ipc: `startup.get`, and `startup.set {enabled}`. Turning it off
 needs a verified caller (`authorize.ts`), like any switch that lowers
 protection. In the native app: Settings, "Start Qalaa when I sign in".
 
+## Tray icon, notifications and qalaa:// links (`qalaa-tray`)
+
+`apps/desktop-native/crates/qalaa-tray`: a small native program (no WebView):
+a tray icon with Open Qalaa, Quick scan, Protection details and Close; desktop
+notifications; and the handler for `qalaa://safepay` links from the browser
+extension.
+
+- **Tray**: Windows and macOS through `tray-icon` (a winit event loop; on
+  macOS a menu-bar item with no Dock icon); Linux through a StatusNotifierItem
+  on the session bus (`ksni`, no GTK). GNOME shows StatusNotifierItems only
+  with the AppIndicator extension; KDE, Xfce, Cinnamon, MATE and most others
+  show them. The icon's colour and tooltip follow the service's Home state;
+  scan actions are greyed out while the service isn't running. One tray per
+  user (`tray.lock`).
+- **Notifications**: the service decides (`core/notification-service.ts`):
+  kinds and severities, whitelisted values only (counts, a threat's verdict,
+  a port), the person's choice of all / important (default) / none
+  (`notifications.set`, fewer needs a verified caller), silent mode holding all
+  but critical notices, one per thing per 10 minutes, bursts over 5 a minute
+  folded into one. Notices wait (up to 20) for the tray, which shows them
+  through the system (org.freedesktop.Notifications, Windows toasts under
+  AppUserModelID `app.qalaa.desktop`, macOS Notification Center) and reports
+  what the system said: delivered, denied, unsupported or failed
+  (`notifications.report`). Nothing is reported as shown before that.
+- **Restarting the service**: where the system doesn't (Windows Task
+  Scheduler, the Run key, XDG autostart), the tray starts an installed
+  `qalaa-daemon` again after it disappears: only one it saw running, at most 3
+  times in 10 minutes, 5 s / 30 s / 2 min apart.
+- **qalaa:// links**: `qalaa-tray --open-url <link>` parses the link with a URL
+  parser and accepts only `qalaa://safepay?url=<https address>` (one
+  parameter, no user name or password, at most 4096 characters), then calls
+  `safepay.launch` over qalaa-ipc with the service's token; the service checks
+  the address again. The same address handed over twice within 5 seconds
+  opens one browser. If the service isn't running, an installed
+  `qalaa-daemon` is started and the link kept until it answers (up to 20 s).
+  A refused link is shown as a notification with the reason.
+
+### Registering the tray and the link handler
+
+```
+qalaa-daemon --integration install       # tray at login + qalaa:// handler
+qalaa-daemon --integration install-now   # same, and start the tray now (macOS)
+qalaa-daemon --integration remove        # uninstall
+qalaa-daemon --integration status        # JSON
+```
+
+| System | Tray at login | qalaa:// links |
+| --- | --- | --- |
+| Linux | `~/.config/autostart/qalaa-tray.desktop` | `~/.local/share/applications/qalaa-url-handler.desktop` (`MimeType=x-scheme-handler/qalaa`), made default with `xdg-mime` |
+| Windows | `HKCU\...\Run` value `QalaaTray` | `HKCU\Software\Classes\qalaa` (URL Protocol), command `"…\qalaa-tray.exe" --open-url "%1"` |
+| macOS | LaunchAgent `app.qalaa.tray` | `CFBundleURLTypes` in the app bundle's Info.plist (packaging) |
+
+Exec lines quote a path only when it needs quoting: xdg-open's generic mode
+can't start a quoted program.
+
 ## One service per user
 
 `daemon.lock` in the data folder is created with O_EXCL before anything else
@@ -78,3 +133,17 @@ The service doesn't log passwords, tokens or file contents.
 - `apps/desktop/test/lifecycle-os.mjs`, CI job `desktop-lifecycle-os` on
   Ubuntu, macOS and Windows runners: the real systemd user manager, launchd
   and Task Scheduler.
+- `apps/desktop/test/notification-service.test.ts`, `integration.test.ts`,
+  `safepay.test.ts`; `qalaa-tray` unit tests (links, words in EN/AR, status,
+  restart limits, lock, icon).
+- `apps/desktop/test/tray-linux.mjs`, CI job `desktop-tray-linux`: on a real
+  X/D-Bus session with the dunst notification server, the real service and
+  the real tray: tray registered on the bus, a second tray refused, an EICAR
+  scan's notice shown by dunst and reported delivered, invalid links refused,
+  a valid link opening SafePay once, `xdg-open qalaa://…` reaching the tray's
+  handler, and uninstall removing it all.
+
+## Measured
+
+`qalaa-tray` (release build, Linux, idle and connected, 60 s): 0 CPU ticks,
+4.5 MB resident, 7 threads; binary 2.5 MB.

@@ -86,6 +86,8 @@ const COSMETIC_SETTINGS = new Set(["language", "theme", "deviceName", "scanSched
 export function needsVerifiedCaller(method: string, params: unknown): boolean {
   if (ALWAYS.has(method)) return true;
   // Silent mode postpones scheduled scans; ending it (hours: 0) is always allowed.
+  // Fewer notifications (important only, or none) hide alerts; more never needs a verified caller.
+  if (method === "notifications.set") return (params as { level?: unknown } | null | undefined)?.level !== "all";
   if (method === "home.silent") return (params as { hours?: unknown } | null | undefined)?.hours !== 0;
   // The server address, remote scans, automatic updates and the scan engines: verified callers only.
   if (method === "settings.update") return !params || typeof params !== "object" || Object.keys(params).some((k) => !COSMETIC_SETTINGS.has(k));

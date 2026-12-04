@@ -95,10 +95,14 @@ export function parseSystemdExec(unit: string): string[] | null {
 
 // ---- Linux: XDG autostart ---------------------------------------------------
 
-/** One Exec word in a .desktop file: quoted, with the spec's reserved characters escaped. */
+/**
+ * One Exec word in a .desktop file. Plain words are written as they are: the
+ * spec allows quoting, but some launchers (xdg-open's generic mode) fail on a
+ * quoted program. Words with reserved characters are quoted, with " ` $ \
+ * escaped, and each backslash escaped again for the key file; % is doubled.
+ */
 export function desktopWord(word: string): string {
-  // The desktop entry spec: inside quotes, escape " ` $ \ with a backslash; the value's own
-  // backslashes are escaped again when the file is read, so each is written twice. % is doubled.
+  if (/^[A-Za-z0-9_/.+:@,=-]+$/.test(word)) return word;
   const quoted = word.replace(/[\\"`$]/g, (c) => `\\${c}`).replace(/%/g, "%%");
   return `"${quoted.replace(/\\/g, "\\\\")}"`;
 }
@@ -131,15 +135,15 @@ export function parseAutostart(entry: string): { words: string[] | null; enabled
   const words: string[] = [];
   // First the string-level escapes of the key file, then the quoting rules of Exec.
   const value = exec.slice("Exec=".length).replace(/\\(.)/g, (_m, c: string) => ({ s: " ", n: "\n", t: "\t", r: "\r" })[c] ?? (c === "\\" ? "\\" : `\\${c}`));
-  for (const m of value.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
-    words.push(m[1]!.replace(/\\([\\"`$])/g, "$1").replace(/%%/g, "%"));
+  for (const m of value.matchAll(/"((?:[^"\\]|\\.)*)"|([^\s"]+)/g)) {
+    words.push(m[1] !== undefined ? m[1].replace(/\\([\\"`$])/g, "$1").replace(/%%/g, "%") : m[2]!.replace(/%%/g, "%"));
   }
   return { words: words.length ? words : null, enabled };
 }
 
 // ---- macOS: LaunchAgent ---------------------------------------------------
 
-function xml(text: string): string {
+export function xml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 

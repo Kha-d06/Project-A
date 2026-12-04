@@ -1,0 +1,29 @@
+[package]
+name = "qalaa-tray"
+description = "Qalaa's tray icon, desktop notifications and qalaa:// link handler (no WebView)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+qalaa-ipc = { path = "../qalaa-ipc" }
+serde.workspace = true
+serde_json.workspace = true
+url = "=2.5.9"
+notify-rust = { version = "=4.19.0", default-features = false, features = ["z"] }
+# Linux: StatusNotifierItem over D-Bus (ksni), no GTK, and no event loop needed.
+tray-icon = { version = "=0.26.1", default-features = false, features = ["ksni"] }
+
+# Windows and macOS need a running event loop for the tray icon (winit, already used by Slint).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+winit = "=0.30.13"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[lints]
+workspace = true

@@ -263,6 +263,30 @@ jobs:
       - name: Register, start, duplicate start, crash restart, turn off, remove
         run: node test/lifecycle-os.mjs
 
+  desktop-tray-linux:
+    # The native tray on a real desktop session: StatusNotifierItem, notifications delivered
+    # through a real notification server (dunst), qalaa:// links through xdg-open.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Desktop session tools
+        run: sudo apt-get update && sudo apt-get install -y dunst xvfb dbus-x11 xdg-utils
+      - name: Build qalaa-tray
+        working-directory: apps/desktop-native
+        run: cargo build --locked -p qalaa-tray
+      - name: Build the background service
+        working-directory: apps/desktop
+        run: npm ci && npm run build
+      - name: Tray, notifications and qalaa:// links on a real session
+        working-directory: apps/desktop
+        run: xvfb-run -a dbus-run-session -- node test/tray-linux.mjs ../desktop-native/target/debug/qalaa-tray
+
   thunderbird:
     runs-on: ubuntu-latest
     defaults:

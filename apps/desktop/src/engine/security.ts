@@ -555,13 +555,23 @@ export async function cameraAndMicrophoneUse(platform = process.platform): Promi
   }
   const uses = await linuxCameraUsers();
   let unsupported: DeviceUse["device"][] = [];
-  try {
-    uses.push(...parsePactlSourceOutputs(await run("pactl", ["list", "source-outputs"], 5_000)));
-  } catch {
+  if (Date.now() < pactlMissingUntil) {
     unsupported = ["microphone"];
+  } else {
+    try {
+      uses.push(...parsePactlSourceOutputs(await run("pactl", ["list", "source-outputs"], 5_000)));
+    } catch (error) {
+      // Not installed: don't search PATH for it again on every look (every few seconds) for a while.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") pactlMissingUntil = Date.now() + PACTL_RECHECK_MS;
+      unsupported = ["microphone"];
+    }
   }
   return { uses: dedupeUses(uses), unsupported };
 }
+
+/** When pactl was found missing, it isn't looked for again until then (it can be installed meanwhile). */
+let pactlMissingUntil = 0;
+export const PACTL_RECHECK_MS = 10 * 60_000;
 
 function dedupeUses(uses: DeviceUse[]): DeviceUse[] {
   const seen = new Set<string>();

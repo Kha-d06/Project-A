@@ -74,7 +74,7 @@ import * as fanotify from "./engine/fanotify";
 import { DropWatcher, RemovableWatcher, executableDropFolders, isExcluded, looksRunnable, persistenceFolders, plantDecoys, removableMounts, tamperedDecoys, type DecoyRecord } from "./engine/protection";
 import { RansomwareMonitor } from "./engine/ransomware";
 import { scanFile } from "./engine/scanner";
-import { disableTerminal, enableTerminal, terminalStatus } from "./engine/shell-init";
+import { SINGLE_EXECUTABLE_CLI, disableTerminal, enableTerminal, terminalStatus } from "./engine/shell-init";
 import { pendingUpdates, wifiStatus } from "./engine/system";
 import { checkHttp, checkLineService } from "./engine/network/credentials";
 import { loadInventory, saveInventory } from "./engine/network/inventory";
@@ -273,7 +273,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     terminal: {
       status: () => terminalStatus(),
       // The qalaa command runs on this service's own Node runtime; cli.js is built beside daemon.js.
-      enable: () => enableTerminal(process.execPath, unpacked("cli.js"), undefined, undefined, dataDir),
+      enable: () => enableTerminal(process.execPath, isSingleExecutable() ? SINGLE_EXECUTABLE_CLI : unpacked("cli.js"), undefined, undefined, dataDir),
       disable: () => disableTerminal(),
     },
     wifi: () => wifiStatus(),
@@ -755,9 +755,22 @@ async function startupCommand(action: string): Promise<number> {
 if (require.main === module || isSingleExecutable()) {
   // A single executable also gets its own path as argv[1], so arguments start at 2 either way.
   const argv = process.argv.slice(2);
+  // `qalaa-daemon --cli …`: the qalaa terminal command, from the same single executable.
+  if (argv[0] === "--cli") {
+    process.env.QALAA_CLI_IMPORTED = "1";
+    process.env.QALAA_CLI_SCRIPT = SINGLE_EXECUTABLE_CLI;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const cli = require("./cli") as typeof import("./cli");
+    void cli.main(argv.slice(1)).then(
+      (code) => process.exit(code),
+      () => process.exit(argv[1] === "guard" ? 0 : 70),
+    );
+  }
   const startupAt = argv.indexOf("--startup");
   const integrationAt = argv.indexOf("--integration");
-  if (integrationAt >= 0) {
+  if (argv[0] === "--cli") {
+    // handled above
+  } else if (integrationAt >= 0) {
     void integrationCommand(argv[integrationAt + 1] ?? "").then((code) => process.exit(code));
   } else if (startupAt >= 0) {
     void startupCommand(argv[startupAt + 1] ?? "").then((code) => process.exit(code));

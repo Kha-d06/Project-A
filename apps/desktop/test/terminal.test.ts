@@ -179,6 +179,13 @@ describe("shell setup", () => {
     expect(launcher("/home/a/Apps/Qalaa.AppImage", null)).toContain(`'/home/a/Apps/Qalaa.AppImage' -e 'require(require("path").join(require("path").dirname(process.execPath),"resources","app.asar.unpacked","dist","cli.js"))' qalaa "$@"`);
   });
 
+  it("runs the command through the native single executable, with no Electron", async () => {
+    const { SINGLE_EXECUTABLE_CLI } = await import("../src/engine/shell-init");
+    const script = launcher("/opt/qalaa/qalaa-daemon", SINGLE_EXECUTABLE_CLI, "/home/a/.config/Qalaa Desktop");
+    expect(script).toBe("#!/bin/sh\n# Qalaa terminal protection (installed by Qalaa)\nexec env QALAA_DATA_DIR='/home/a/.config/Qalaa Desktop' '/opt/qalaa/qalaa-daemon' --cli \"$@\"\n");
+    expect(script).not.toContain("ELECTRON");
+  });
+
   it("quotes paths with spaces and quotes in the hooks", () => {
     expect(bashInit("/home/o'neil/.local/bin/qalaa")).toContain(`__qalaa_bin='/home/o'\\''neil/.local/bin/qalaa'`);
     expect(zshInit("/x/qalaa")).toContain("zle -N accept-line __qalaa_accept_line");

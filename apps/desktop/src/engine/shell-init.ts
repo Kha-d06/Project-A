@@ -131,7 +131,14 @@ export function terminalPaths(home = homedir()): TerminalPaths {
  * CLI. For an AppImage the inner path changes on every start, so it is found from the
  * runtime's location at run time.
  */
+/** Passed as `cliScript` when the runtime is Qalaa's single executable, which runs the CLI with `--cli`. */
+export const SINGLE_EXECUTABLE_CLI = "--cli";
+
 export function launcher(runtime: string, cliScript: string | null, dataDir?: string): string {
+  if (cliScript === SINGLE_EXECUTABLE_CLI) {
+    const env = dataDir ? `env QALAA_DATA_DIR=${quote(dataDir)} ` : "";
+    return `#!/bin/sh\n# Qalaa terminal protection (installed by Qalaa)\nexec ${env}${quote(runtime)} --cli "$@"\n`;
+  }
   const env = `ELECTRON_RUN_AS_NODE=1${dataDir ? ` QALAA_DATA_DIR=${quote(dataDir)}` : ""}`;
   const script = cliScript
     ? `exec env ${env} ${quote(runtime)} ${quote(cliScript)} "$@"`

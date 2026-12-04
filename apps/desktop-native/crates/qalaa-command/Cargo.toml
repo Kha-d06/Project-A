@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 qalaa-ipc = { path = "../qalaa-ipc" }
+serde.workspace = true
 serde_json.workspace = true
 # winit access: content protection for the window showing secrets (main.rs).
 slint = { workspace = true, features = ["unstable-winit-030"] }

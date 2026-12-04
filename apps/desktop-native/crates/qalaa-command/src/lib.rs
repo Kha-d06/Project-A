@@ -10,6 +10,7 @@ pub use generated::*;
 
 pub mod monitor_view;
 pub mod strings;
+pub mod tools_view;
 pub mod view;
 
 use std::rc::Rc;
@@ -206,6 +207,7 @@ pub fn labels(lang: Lang) -> Labels {
         brw_check_extensions: s("brw.check_extensions"),
         settings: s("nav.settings"),
         monitor: s("nav.monitor"),
+        tools: s("nav.tools"),
     }
 }
 
@@ -354,6 +356,7 @@ pub fn set_language(app: &App, lang: Lang) {
     app.set_labels(labels(lang));
     set_settings_language(app, lang);
     app.set_mon_labels(monitor_labels(lang));
+    app.set_tools_labels(tools_labels(lang));
     app.set_rtl(lang.rtl());
 }
 
@@ -874,4 +877,70 @@ pub fn set_monitor_lines(app: &App, view: &monitor_view::ListView<monitor_view::
         .collect();
     app.set_mon_lines(ModelRc::from(Rc::new(VecModel::from(rows))));
     app.set_mon_note(view.note.clone().into());
+}
+
+pub fn tools_labels(lang: Lang) -> ToolsLabels {
+    let s = |key: &str| SharedString::from(t(lang, key));
+    ToolsLabels {
+        title: s("tools.title"),
+        junk_title: s("tools.junk_title"),
+        junk_intro: s("tools.junk_intro"),
+        measure: s("tools.measure"),
+        clean: s("tools.clean"),
+        clean_confirm: s("tools.clean_confirm"),
+        shred_title: s("tools.shred_title"),
+        shred_intro: s("tools.shred_intro"),
+        shred_limits: s("tools.shred_limits"),
+        shred_path: s("tools.shred_path"),
+        add: s("tools.add"),
+        remove: s("tools.remove"),
+        check: s("tools.check"),
+        shred: s("tools.shred"),
+        cancel: s("tools.cancel"),
+        fw_title: s("tools.fw_title"),
+        fw_intro: s("tools.fw_intro"),
+        fw_path: s("tools.fw_path"),
+        fw_block: s("tools.fw_block"),
+        fw_unblock: s("tools.fw_unblock"),
+        fw_block_confirm: s("tools.fw_block_confirm"),
+        more_title: s("tools.more_title"),
+        more_intro: s("tools.more_intro"),
+        open_startup: s("tools.open_startup"),
+        open_deep: s("tools.open_deep"),
+    }
+}
+
+pub fn set_junk(app: &App, rows: &[tools_view::JunkRowView]) {
+    let items: Vec<JunkRow> = rows
+        .iter()
+        .map(|r| JunkRow {
+            id: r.id.clone().into(),
+            title: r.title.clone().into(),
+            detail: r.detail.clone().into(),
+            available: r.available,
+            chosen: false,
+        })
+        .collect();
+    app.set_tools_junk(ModelRc::from(Rc::new(VecModel::from(items))));
+}
+
+/// The shredder's list: paths typed so far, or the checked preview.
+pub fn set_shred_list(app: &App, rows: &[tools_view::PathRowView], summary: &str, can_shred: bool) {
+    let items: Vec<PathRow> = rows
+        .iter()
+        .map(|r| PathRow {
+            path: r.path.clone().into(),
+            detail: r.detail.clone().into(),
+            refused: r.refused,
+        })
+        .collect();
+    app.set_shred_rows(ModelRc::from(Rc::new(VecModel::from(items))));
+    app.set_shred_summary(summary.into());
+    app.set_shred_ready(can_shred);
+}
+
+pub fn set_firewall(app: &App, view: &tools_view::FirewallView) {
+    app.set_fw_supported(view.supported);
+    app.set_fw_blocked(strings(view.blocked.clone()));
+    app.set_fw_note(view.note.clone().into());
 }

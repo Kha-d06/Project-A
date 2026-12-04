@@ -331,3 +331,31 @@ fn numbers_as_f64(value: serde_json::Value) -> serde_json::Value {
         other => other,
     }
 }
+
+#[test]
+fn tools_fixture_decodes_and_round_trips() {
+    use qalaa_ipc::{FirewallStatus, JunkCleaned, JunkStatus, ShredPreview, ShredResult};
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/tools.json")).expect("json");
+    let junk: JunkStatus = serde_json::from_value(json["junk"].clone()).expect("junk");
+    assert_eq!(junk.categories[0].id, "app-cache");
+    let cleaned: JunkCleaned = serde_json::from_value(json["junkClean"].clone()).expect("junk clean");
+    assert_eq!(cleaned.files, 1);
+    let preview: ShredPreview = serde_json::from_value(json["shredCheck"].clone()).expect("shred check");
+    assert!(preview.ticket.is_some());
+    assert_eq!(preview.items[1].reason.as_deref(), Some("home"));
+    let shred: ShredResult = serde_json::from_value(json["shred"].clone()).expect("shred");
+    let firewall: FirewallStatus = serde_json::from_value(json["firewall"].clone()).expect("firewall");
+    assert!(firewall.supported && firewall.listed);
+    let unsupported: FirewallStatus = serde_json::from_value(json["firewallUnsupported"].clone()).expect("unsupported");
+    assert!(!unsupported.supported);
+    for (key, value) in [
+        ("junk", serde_json::to_value(&junk)),
+        ("junkClean", serde_json::to_value(&cleaned)),
+        ("shredCheck", serde_json::to_value(&preview)),
+        ("shred", serde_json::to_value(&shred)),
+        ("firewall", serde_json::to_value(&firewall)),
+        ("firewallUnsupported", serde_json::to_value(&unsupported)),
+    ] {
+        assert_eq!(value.expect("encodes"), json[key], "{key} round-trips");
+    }
+}

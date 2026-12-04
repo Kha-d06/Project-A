@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { type Socket, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -286,6 +286,37 @@ describe.skipIf(process.platform !== "linux")("the background service's monitor 
       sleeper.kill();
       host.monitor.stopRecording();
       client.end();
+    }
+  });
+});
+
+describe.skipIf(process.platform !== "linux")("the background service's tools", () => {
+  it("previews shredding for any client, but shreds only for a verified caller", { timeout: 30_000 }, async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "qalaa-daemon-tools-"));
+    await writeFile(join(dataDir, "settings.json"), JSON.stringify({ language: "en" }));
+    const victim = join(dataDir, "..", `${dataDir.split("/").pop()}-victim.txt`);
+    await writeFile(victim, "keep me");
+    const endpoint = join(dataDir, "d.sock");
+    const paths = { ...ipcPaths("linux", { QALAA_IPC_ENDPOINT: endpoint }, dataDir) };
+    let server: IpcServer | null = null;
+    const broadcast = (event: Parameters<IpcServer["broadcast"]>[0], payload: unknown) => server?.broadcast(event, payload);
+    const host = await createDaemonHost(dataDir, broadcast);
+    server = await startIpcServer(paths, createHandlers(host, broadcast), { version: host.version });
+    servers.push(server);
+    const client = await Client.connect(endpoint);
+    await client.call("hello", { token: (await readFile(paths.tokenFile, "utf8")).trim(), client: "test" });
+    try {
+      expect((await client.call("tools.junk")).result).toMatchObject({ categories: expect.any(Array) });
+      expect((await client.call("tools.firewall")).result).toEqual({ supported: false, blocked: [], listed: false });
+      const preview = (await client.call("tools.shred_check", { paths: [victim, dataDir] })).result as { items: { reason: string | null }[]; ticket: string };
+      expect(preview.items.map((i) => i.reason)).toEqual([null, "system"]);
+      expect((await client.call("tools.shred", { ticket: preview.ticket })).error).toMatchObject({ code: "caller_unverified" });
+      expect((await client.call("tools.firewall_block", { path: "/usr/bin/curl" })).error).toMatchObject({ code: "caller_unverified" });
+      expect(await readFile(victim, "utf8")).toBe("keep me");
+    } finally {
+      host.monitor.stopRecording();
+      client.end();
+      await rm(victim, { force: true });
     }
   });
 });

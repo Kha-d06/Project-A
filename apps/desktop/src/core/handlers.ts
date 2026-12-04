@@ -27,6 +27,7 @@ import type { SettingsService } from "./settings-service";
 import type { AccountService } from "./account-service";
 import type { UpdateService } from "./update-service";
 import type { MonitorService } from "./monitor-service";
+import type { ToolsService } from "./tools-service";
 import type { BackupService } from "./backup-service";
 import { IpcError } from "./protocol";
 
@@ -85,6 +86,8 @@ export interface CoreHost {
   backups?: BackupService;
   /** System monitor, process explorer, services, system and security logs. */
   monitor?: MonitorService;
+  /** Junk clean-up, the file shredder and program blocking in the system firewall. */
+  tools?: ToolsService;
 }
 
 export type Handler = (params: unknown) => Promise<unknown>;
@@ -174,6 +177,13 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
       await changed();
       return summary;
     },
+    "tools.junk": async () => need(host.tools, "The clean-up tools").junk(),
+    "tools.junk_clean": async (params) => need(host.tools, "The clean-up tools").junkClean(params),
+    "tools.shred_check": async (params) => need(host.tools, "The file shredder").shredCheck(params),
+    "tools.shred": async (params) => need(host.tools, "The file shredder").shred(params),
+    "tools.firewall": async () => need(host.tools, "Program blocking").firewall(),
+    "tools.firewall_block": async (params) => need(host.tools, "Program blocking").firewallBlock(params),
+    "tools.firewall_unblock": async (params) => need(host.tools, "Program blocking").firewallUnblock(params),
     "monitor.get": async () => need(host.monitor, "The system monitor").status(),
     "monitor.start": async () => need(host.monitor, "The system monitor").start(),
     "monitor.stop": async () => need(host.monitor, "The system monitor").stop(),

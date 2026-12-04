@@ -75,7 +75,7 @@ by default.
 
 - Native today: Home, Scan, Quarantine, Protection, Security posture, Privacy,
   Email, Browsing check, Home network, VPN, Ports, Credentials, Behaviour,
-  Brokers, Monitor, Settings and About. Posture, Privacy, Email, Browsing check,
+  Brokers, Monitor, Tools, Settings and About. Posture, Privacy, Email, Browsing check,
   the monitor and the Settings services (preferences, account link, updates,
   encrypted backups, schedules) run on the same services in both hosts
   (`apps/desktop/src/core/feature-services.ts`), so the classic window and the
@@ -110,9 +110,18 @@ by default.
   Measured on Linux (4 cores, Xvfb software rendering): live sampling adds about
   0.6% of one core and 9 MB to the background service; the window uses about 3%
   of one core on the Monitor page and none on Home.
-- Still only in the classic app, so Electron can't be removed yet: the tools tab (clean-up and junk, file
-  shredder, deep check, startup manager list, program firewall blocking);
-  security reports and the security log; and scan history. The remote-scan
+- Tools in the native window (`core/tools-service.ts`): junk clean-up by
+  category; the file shredder, which checks a typed list first (what will be
+  destroyed, what is refused) and then shreds only that list, once, within five
+  minutes, with the limitation on SSDs, copy-on-write file systems and synced
+  drives always shown; blocking a program in the system's own firewall
+  (Windows, macOS; not offered on Linux), shown as blocked only once the
+  firewall lists the rule. Shredding and firewall changes need a verified
+  caller. The startup manager is on the Security posture page and the deep
+  check on the Scan page.
+- Still only in the classic app, so Electron can't be removed yet: disk space,
+  the duplicate finder, installed programs and the running-programs check;
+  security reports and exports; and scan history. The remote-scan
   agent (scans started from the website) also still runs only in the classic
   app. Each needs its handlers moved into `src/core` and a native view before
   the shell can go.

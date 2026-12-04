@@ -1,0 +1,69 @@
+{
+  "junk": {
+    "categories": [
+      {
+        "id": "app-cache",
+        "label": "Application caches",
+        "files": 1,
+        "bytes": 100
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z"
+  },
+  "junkClean": {
+    "files": 1,
+    "bytes": 100,
+    "skipped": 0,
+    "categories": [
+      {
+        "id": "app-cache",
+        "label": "Application caches",
+        "files": 0,
+        "bytes": 0
+      }
+    ]
+  },
+  "shredCheck": {
+    "items": [
+      {
+        "path": "/home/me/old.txt",
+        "refusal": null,
+        "reason": null,
+        "kind": "file",
+        "files": 1,
+        "bytes": 3,
+        "partial": false
+      },
+      {
+        "path": "/home/me",
+        "refusal": "This folder contains your whole home folder and cannot be shredded.",
+        "reason": "home",
+        "kind": "folder",
+        "files": 0,
+        "bytes": 0,
+        "partial": false
+      }
+    ],
+    "ticket": "0123456789abcdef0123456789abcdef",
+    "expiresAt": "2026-12-04T10:05:00.000Z",
+    "files": 1,
+    "bytes": 3
+  },
+  "shred": {
+    "files": 1,
+    "bytes": 3,
+    "refused": []
+  },
+  "firewall": {
+    "supported": true,
+    "blocked": [
+      "/Applications/Tool.app"
+    ],
+    "listed": true
+  },
+  "firewallUnsupported": {
+    "supported": false,
+    "blocked": [],
+    "listed": false
+  }
+}

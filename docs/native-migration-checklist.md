@@ -28,8 +28,9 @@ accessible labels, loading, empty, error, unsupported and success states).
 | View / component | Status | Evidence |
 | --- | --- | --- |
 | View 10: Settings, account, updates, backups, schedules | Implemented, tested locally; CI: all jobs except the audit step (QA-28/QA-30) | Commit `f762a36` |
-| View 11: Monitor and process explorer | Implemented, tested locally; CI pending | `core/monitor-service.ts` shared by the daemon and the Electron adapters; `monitor.*` methods; process and service changes in the verified-caller set; `monitor.json` fixture checked by Vitest and `contract.rs`; native page with Slint path charts, confirmation for every destructive change, EN/AR. Tests: `monitor-service.test.ts` (16), daemon socket test on real processes (`core-ipc.test.ts`), `monitor_view` unit tests (4), `ui.rs` Monitor section, Electron e2e (process explorer through the new service). Measured: +0.6% of one core and +9 MB in the daemon while sampling; window ~3% of one core on the page (Xvfb). Not measured on real hardware, Windows or macOS. |
-| View 12: Tools (junk, shredder, deep check, startup, program blocking) | Pending | |
+| View 11: Monitor and process explorer | Implemented, tested locally; verified in CI apart from the audit step (`b269dba`: typecheck, Vitest, gate tests and Electron e2e passed; macOS attack job had no runner again, re-run requested) | `core/monitor-service.ts` shared by the daemon and the Electron adapters; `monitor.*` methods; process and service changes in the verified-caller set; `monitor.json` fixture checked by Vitest and `contract.rs`; native page with Slint path charts, confirmation for every destructive change, EN/AR. Tests: `monitor-service.test.ts` (16), daemon socket test on real processes (`core-ipc.test.ts`), `monitor_view` unit tests (4), `ui.rs` Monitor section, Electron e2e (process explorer through the new service). Measured: +0.6% of one core and +9 MB in the daemon while sampling; window ~3% of one core on the page (Xvfb). Not measured on real hardware, Windows or macOS. |
+| View 12: Tools (junk, shredder, deep check, startup, program blocking) | Implemented, tested locally; CI pending | `core/tools-service.ts`: junk measure/clean, shredder with preview and a one-time five-minute ticket, firewall block/unblock through the OS firewall only, confirmed against its rule list. `tools.shred` and firewall changes in the verified-caller set. Startup manager (Security posture page) and the full deep check (Scan page) were already native; deep-check findings now also go into the Qalaa log in the daemon. Mandatory shredder limitation text (EN/AR, verbatim) on the native page and in the classic window. Tests: `tools-service.test.ts` (10, real files), daemon socket test, `tools_view` unit tests, `ui.rs` Tools section, Electron e2e (junk and shredder through the new service). |
+| View 12b: remaining classic Tools items (disk space, duplicate finder, installed programs, running-programs check) | Pending | Still only in the classic app; needed before Electron removal. |
 | View 13: History and reports | Pending | |
 | Remote-scan agent in the background service | Pending | |
 
@@ -65,3 +66,17 @@ Pending: gated on Phase 3.
 - Behaviour change in the classic window: "Details" now inspects by PID from the shown list instead
   of a free path, and ending or suspending requires the listed name and program to still match.
 - Blockers: none new. Next target: View 12 (Tools).
+
+### View 12: Tools (4 Dec 2026)
+
+- Files: `apps/desktop/src/core/tools-service.ts` (new), `handlers.ts`, `authorize.ts`,
+  `feature-services.ts`, `daemon.ts`, `main.ts`, `renderer/i18n.ts` (shredder limitation text),
+  tests `tools-service.test.ts` (new) and `core-ipc.test.ts`; `qalaa-ipc` tool types,
+  `tests/fixtures/tools.json`, `contract.rs`; `qalaa-command` `tools_view.rs` (new), `lib.rs`,
+  `main.rs`, `ui/app.slint`, `strings.rs`, `tests/ui.rs`, `Cargo.toml` (workspace serde, already
+  pinned and in the lockfile).
+- Tests run locally: typecheck; Vitest 631 passed; Electron e2e all passed; cargo fmt, clippy
+  `-D warnings`, `cargo test --workspace` all passing.
+- Not verified: Windows Firewall and macOS application-firewall rules on real machines (the Linux
+  container can only check the unsupported path and the command construction).
+- Blockers: none new. Next target: View 12b, then View 13 (History and reports).

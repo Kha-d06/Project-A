@@ -28,6 +28,10 @@ const ALWAYS = new Set([
   "monitor.process_control",
   "monitor.service_control",
   "monitor.service_startup",
+  // Destroying files, and changing what the system firewall lets out.
+  "tools.shred",
+  "tools.firewall_block",
+  "tools.firewall_unblock",
   "quarantine.restore",
   "scan.exclude",
   "listeners.trust",

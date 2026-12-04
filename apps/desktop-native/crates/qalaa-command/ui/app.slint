@@ -30,6 +30,14 @@ export struct MonitorLabels {
     restart: string, enable: string, disable: string, admin-note: string, hist-1: string, hist-24: string, hist-168: string,
     legend-disk: string, legend-net: string,
 }
+export struct JunkRow { id: string, title: string, detail: string, available: bool, chosen: bool }
+export struct PathRow { path: string, detail: string, refused: bool }
+export struct ToolsLabels {
+    title: string, junk-title: string, junk-intro: string, measure: string, clean: string, clean-confirm: string,
+    shred-title: string, shred-intro: string, shred-limits: string, shred-path: string, add: string, remove: string,
+    check: string, shred: string, cancel: string, fw-title: string, fw-intro: string, fw-path: string, fw-block: string,
+    fw-unblock: string, fw-block-confirm: string, more-title: string, more-intro: string, open-startup: string, open-deep: string,
+}
 export struct SettingsLabels {
     title: string, general: string, language: string, theme: string, device-name: string, server: string, save: string,
     protective-note: string, schedules: string, scan-schedule: string, backup-schedule: string, hour: string, keep: string,
@@ -76,7 +84,7 @@ export struct Labels {
     priv-aliases-web: string,
     mail: string, mail-title: string, mail-intro: string, mail-app-password: string, mail-host: string, mail-port: string,
     mail-user: string, mail-password: string, mail-connect: string, mail-check: string, mail-disconnect: string,
-    settings: string, monitor: string,
+    settings: string, monitor: string, tools: string,
     browsing: string, brw-title: string, brw-intro: string, brw-history: string, brw-days: string, brw-check-history: string,
     brw-clear: string, brw-extensions: string, brw-check-extensions: string,
 }
@@ -205,6 +213,7 @@ component NavRail inherits VerticalLayout {
     Button { text: labels.behaviour; checkable: true; checked: page == "behaviour"; clicked => { page = "behaviour"; } }
     Button { text: labels.brokers; checkable: true; checked: page == "brokers"; clicked => { page = "brokers"; } }
     Button { text: labels.monitor; checkable: true; checked: page == "monitor"; clicked => { page = "monitor"; } }
+    Button { text: labels.tools; checkable: true; checked: page == "tools"; clicked => { page = "tools"; } }
     Button { text: labels.settings; checkable: true; checked: page == "settings"; clicked => { page = "settings"; } }
     Button { text: labels.about; checkable: true; checked: page == "about"; clicked => { page = "about"; } }
     Rectangle {}
@@ -451,6 +460,23 @@ export component App inherits Window {
     in-out property <string> mon-pending;
     in-out property <string> mon-pending-text;
     callback monitor-action(string, string);
+    // Tools
+    in property <ToolsLabels> tools-labels;
+    in property <[JunkRow]> tools-junk;
+    in property <bool> junk-any-chosen;
+    in-out property <bool> junk-confirm;
+    in property <[PathRow]> shred-rows;
+    in property <string> shred-summary;
+    /// A checked list that can be shredded (the service holds its ticket).
+    in property <bool> shred-ready;
+    in-out property <bool> shred-confirm;
+    in-out property <string> shred-input;
+    in property <bool> fw-supported;
+    in property <[string]> fw-blocked;
+    in property <string> fw-note;
+    in-out property <string> fw-input;
+    in-out property <string> fw-pending;
+    callback tools-action(string, string);
     callback mail-action(string);
     callback brw-action(string);
     changed page => { page-changed(page); }
@@ -1794,6 +1820,174 @@ export component App inherits Window {
                                         if Theme.rtl: Dot { status: row.severity == "alert" ? "off" : row.severity == "warning" ? "attention" : "info"; y: (parent.height - self.height) / 2; }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: tools-labels.junk-title; font-size: 20px; }
+                            Muted { text: tools-labels.junk-intro; }
+                            for row in tools-junk: HorizontalLayout {
+                                spacing: 8px;
+                                CheckBox {
+                                    text: row.title;
+                                    accessible-label: row.title;
+                                    enabled: row.available && !busy;
+                                    checked: row.chosen;
+                                    toggled => { root.tools-action("junk-toggle", row.id + (self.checked ? ":1" : ":0")); }
+                                }
+                                Muted { text: row.detail; vertical-alignment: center; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: tools-labels.measure; enabled: !busy; clicked => { root.junk-confirm = false; root.tools-action("junk-measure", ""); } }
+                                Button { text: tools-labels.clean; enabled: !busy && junk-any-chosen; clicked => { root.junk-confirm = true; } }
+                            }
+                            if junk-confirm: Rectangle {
+                                border-color: Theme.attention;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                accessible-role: groupbox;
+                                accessible-label: tools-labels.clean-confirm;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Text { text: tools-labels.clean-confirm; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: Theme.rtl ? end : start;
+                                        Button { text: tools-labels.clean; accessible-label: tools-labels.clean + ": " + tools-labels.clean-confirm; primary: true; enabled: !busy; clicked => { root.junk-confirm = false; root.tools-action("junk-clean", ""); } }
+                                        Button { text: tools-labels.cancel; clicked => { root.junk-confirm = false; } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: tools-labels.shred-title; }
+                            Muted { text: tools-labels.shred-intro; }
+                            // The limitation is always shown next to the shredder.
+                            Rectangle {
+                                border-color: Theme.attention;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                accessible-role: text;
+                                accessible-label: tools-labels.shred-limits;
+                                Text { x: 12px; width: parent.width - 24px; y: 10px; text: tools-labels.shred-limits; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                min-height: 64px;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit { placeholder-text: tools-labels.shred-path; accessible-label: tools-labels.shred-path; text <=> root.shred-input; }
+                                Button { text: tools-labels.add; enabled: !busy && root.shred-input != ""; clicked => { root.shred-confirm = false; root.tools-action("shred-add", root.shred-input); root.shred-input = ""; } }
+                            }
+                            for row in shred-rows: Rectangle {
+                                border-color: row.refused ? Theme.blocked : Theme.line;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                accessible-role: groupbox;
+                                accessible-label: row.path;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        Text { text: row.path; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                        if row.detail != "": Muted { text: row.detail; font-size: 12px; }
+                                    }
+                                    VerticalLayout { alignment: center; Button {
+                                        text: tools-labels.remove;
+                                        accessible-label: tools-labels.remove + ": " + row.path;
+                                        enabled: !busy;
+                                        clicked => { root.shred-confirm = false; root.tools-action("shred-remove", row.path); }
+                                    } }
+                                }
+                            }
+                            if shred-summary != "": Text { text: shred-summary; color: Theme.ink; font-weight: 600; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; accessible-role: text; accessible-label: shred-summary; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: tools-labels.check; enabled: !busy && shred-rows.length > 0; clicked => { root.shred-confirm = false; root.tools-action("shred-check", ""); } }
+                                Button { text: tools-labels.shred; enabled: !busy && shred-ready; clicked => { root.shred-confirm = true; } }
+                            }
+                            if shred-confirm && shred-ready: Rectangle {
+                                border-color: Theme.blocked;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                accessible-role: groupbox;
+                                accessible-label: shred-summary;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Text { text: shred-summary; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: Theme.rtl ? end : start;
+                                        Button { text: tools-labels.shred; accessible-label: tools-labels.shred + ": " + shred-summary; primary: true; enabled: !busy; clicked => { root.shred-confirm = false; root.tools-action("shred", ""); } }
+                                        Button { text: tools-labels.cancel; clicked => { root.shred-confirm = false; } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: tools-labels.fw-title; }
+                            Muted { text: tools-labels.fw-intro; }
+                            if fw-note != "": Muted { text: fw-note; }
+                            if fw-supported: HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit { placeholder-text: tools-labels.fw-path; accessible-label: tools-labels.fw-path; text <=> root.fw-input; }
+                                Button { text: tools-labels.fw-block; enabled: !busy && root.fw-input != ""; clicked => { root.fw-pending = root.fw-input; } }
+                            }
+                            if fw-pending != "": Rectangle {
+                                border-color: Theme.attention;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                accessible-role: groupbox;
+                                accessible-label: tools-labels.fw-block-confirm;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Text { text: tools-labels.fw-block-confirm + "\n" + fw-pending; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: Theme.rtl ? end : start;
+                                        Button { text: tools-labels.fw-block; accessible-label: tools-labels.fw-block + ": " + fw-pending; primary: true; enabled: !busy; clicked => { root.tools-action("fw-block", root.fw-pending); root.fw-pending = ""; root.fw-input = ""; } }
+                                        Button { text: tools-labels.cancel; clicked => { root.fw-pending = ""; } }
+                                    }
+                                }
+                            }
+                            for path in fw-blocked: HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: path; color: Theme.ink; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: Theme.rtl ? right : left; }
+                                Button { text: tools-labels.fw-unblock; accessible-label: tools-labels.fw-unblock + ": " + path; enabled: !busy; clicked => { root.tools-action("fw-unblock", path); } }
+                            }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: tools-labels.more-title; }
+                            Muted { text: tools-labels.more-intro; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: tools-labels.open-startup; clicked => { root.page = "posture"; } }
+                                Button { text: tools-labels.open-deep; clicked => { root.page = "scan"; } }
                             }
                         }
                     }

@@ -39,6 +39,8 @@ import * as monitorEngine from "../engine/monitor";
 import * as explorerEngine from "../engine/explorer";
 import { Telemetry } from "../engine/telemetry";
 import { MonitorService } from "./monitor-service";
+import { ToolsService } from "./tools-service";
+import * as toolsEngine from "../engine/tools";
 
 /** A command run with administrator rights (pkexec on Linux). */
 export type Elevate = (command: { command: string; args: string[] }) => Promise<void>;
@@ -267,4 +269,31 @@ export async function createMonitorService(
   const recorder = new monitorEngine.Sampler(p);
   service.startRecording((withGpu) => recorder.sample(withGpu));
   return service;
+}
+
+/** Junk clean-up, the shredder and program blocking over engine/tools.ts. */
+export function createToolsService(
+  env: Pick<FeatureEnv, "platform" | "dataDir">,
+  home: string,
+  log: (kind: string, level: "info" | "warning" | "alert", message: string) => void,
+): ToolsService {
+  const p = env.platform;
+  return new ToolsService({
+    platform: p,
+    log,
+    engine: {
+      junkCategories: () => toolsEngine.junkCategories(p, home),
+      measureJunk: (categories) => toolsEngine.measureJunk(categories),
+      cleanJunk: (categories, ids) => toolsEngine.cleanJunk(categories, ids),
+      // Never Qalaa's own data, never system folders or the home folder itself.
+      shredGuard: () => toolsEngine.shredGuard(p, home, [env.dataDir]),
+      shredRefusal: (path, guard) => toolsEngine.shredRefusal(path, guard, p),
+      shred: (path, passes) => toolsEngine.shred(path, passes),
+      firewallSupported: () => toolsEngine.firewallBlockSupported(p),
+      checkProgramPath: (path) => toolsEngine.checkProgramPath(path),
+      blockedPrograms: () => toolsEngine.blockedPrograms(p),
+      blockProgram: (path) => toolsEngine.blockProgram(path, p),
+      unblockProgram: (path) => toolsEngine.unblockProgram(path, p),
+    },
+  });
 }

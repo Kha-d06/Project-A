@@ -10,6 +10,7 @@ use qalaa_command::monitor_view::{
     security_log_view, services_view,
 };
 use qalaa_command::strings::{t, Lang};
+use qalaa_command::tools_view::{firewall_view, junk_cleaned_text, junk_rows, shred_result_text, shred_view, tools_error, PathRowView};
 use qalaa_command::view::{
     alias_notice, brokers_view, browsing_view, clipboard_text, content_protected, credential_text, credentials_view, deep_view,
     filter_palette, home_view, inspector_text, mail_view, network_progress_text, network_view, palette_entries, ports_view, posture_view,
@@ -21,6 +22,7 @@ use qalaa_command::{
     set_offline, set_palette, set_ports, set_posture, set_privacy, set_protection, set_protection_system, set_quarantine, set_sandbox,
     set_scan, set_settings, set_vpn, App,
 };
+use qalaa_command::{set_firewall, set_junk, set_shred_list};
 use qalaa_command::{set_monitor_history, set_monitor_lines, set_monitor_live, set_monitor_processes, set_monitor_services};
 use qalaa_ipc::{AccountStatus, BackupProgress, BackupStatus, SettingsView, UpdateStatus};
 use qalaa_ipc::{
@@ -32,6 +34,7 @@ use qalaa_ipc::{
     ConnectionRow, Listing, LogEntry, MonitorHistory, MonitorSample, MonitorStatus, MonitorSupports, ProcessInspection, ProcessRow,
     SecurityLog, ServiceRow,
 };
+use qalaa_ipc::{FirewallStatus, JunkCleaned, JunkStatus, ShredPreview, ShredResult};
 use serde_json::json;
 use slint::winit_030::WinitWindowAccessor;
 use slint::ComponentHandle;
@@ -47,6 +50,15 @@ struct State {
     home: Shared<Option<HomeModel>>,
     palette: Shared<Vec<PaletteEntry>>,
     monitor: Mutex<MonitorCache>,
+    tools: Mutex<ToolsCache>,
+}
+
+/// The shredder's list and the ticket for its last check; the junk categories chosen.
+#[derive(Default)]
+struct ToolsCache {
+    shred_paths: Vec<String>,
+    ticket: Option<String>,
+    junk_chosen: Vec<String>,
 }
 
 /// What the Monitor page last received, so filtering and live readings redraw without asking again.
@@ -949,6 +961,180 @@ fn monitor_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
     }
 }
 
+// --- Tools ---------------------------------------------------------------------------------
+
+fn tools_cache<R>(state: &State, f: impl FnOnce(&mut ToolsCache) -> R) -> Option<R> {
+    state.tools.lock().ok().map(|mut t| f(&mut t))
+}
+
+fn tools_page(app: &App, state: &Arc<State>) {
+    tools_cache(state, |t| t.junk_chosen.clear());
+    app.set_junk_any_chosen(false);
+    on_client(
+        app,
+        state,
+        |c| {
+            Ok((
+                c.call::<JunkStatus>("tools.junk", None)?,
+                c.call::<FirewallStatus>("tools.firewall", None)?,
+            ))
+        },
+        |app, lang, (junk, firewall)| {
+            set_junk(app, &junk_rows(&junk.categories, lang));
+            set_firewall(app, &firewall_view(&firewall, lang));
+        },
+    );
+    shred_list_unchecked(app, state);
+}
+
+/// The typed paths, before a check: nothing can be shredded until they are checked.
+fn shred_list_unchecked(app: &App, state: &Arc<State>) {
+    let paths = tools_cache(state, |t| {
+        t.ticket = None;
+        t.shred_paths.clone()
+    })
+    .unwrap_or_default();
+    let rows: Vec<PathRowView> = paths
+        .into_iter()
+        .map(|path| PathRowView {
+            path,
+            detail: String::new(),
+            refused: false,
+        })
+        .collect();
+    set_shred_list(app, &rows, "", false);
+}
+
+/// A Tools call on its own connection (the shredder and the firewall's administrator prompt can
+/// take a while), with the service's refusals in the reader's language.
+fn tools_call<T: serde::de::DeserializeOwned + Send + 'static>(
+    app: &App,
+    state: &Arc<State>,
+    method: &'static str,
+    params: serde_json::Value,
+    done: impl FnOnce(&App, &Arc<State>, Lang, T) + Send + 'static,
+) {
+    let weak = app.as_weak();
+    let state = Arc::clone(state);
+    let lang = state.lang();
+    app.set_busy(true);
+    thread::spawn(move || {
+        let result = connect().and_then(|mut c| c.call::<T>(method, Some(params)));
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            app.set_busy(false);
+            match result {
+                Ok(value) => {
+                    app.set_notice("".into());
+                    done(&app, &state, lang, value);
+                }
+                Err(IpcError::Remote { code, message }) => app.set_notice(tools_error(&code, &message, lang).into()),
+                Err(error) => app.set_notice(error.to_string().into()),
+            }
+        });
+    });
+}
+
+fn tools_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
+    match action {
+        "junk-measure" => tools_page(app, state),
+        "junk-toggle" => {
+            let Some((id, on)) = arg.rsplit_once(':') else { return };
+            let any = tools_cache(state, |t| {
+                t.junk_chosen.retain(|c| c != id);
+                if on == "1" {
+                    t.junk_chosen.push(id.to_owned());
+                }
+                !t.junk_chosen.is_empty()
+            });
+            app.set_junk_any_chosen(any.unwrap_or(false));
+        }
+        "junk-clean" => {
+            let ids = tools_cache(state, |t| std::mem::take(&mut t.junk_chosen)).unwrap_or_default();
+            if ids.is_empty() {
+                return;
+            }
+            app.set_junk_any_chosen(false);
+            tools_call(
+                app,
+                state,
+                "tools.junk_clean",
+                json!({ "ids": ids }),
+                |app, _, lang, done: JunkCleaned| {
+                    set_junk(app, &junk_rows(&done.categories, lang));
+                    app.set_notice(junk_cleaned_text(done.files, done.bytes, done.skipped, lang).into());
+                },
+            );
+        }
+        "shred-add" => {
+            let path = arg.trim().to_owned();
+            if path.is_empty() {
+                return;
+            }
+            tools_cache(state, |t| {
+                if !t.shred_paths.contains(&path) && t.shred_paths.len() < 100 {
+                    t.shred_paths.push(path);
+                }
+            });
+            shred_list_unchecked(app, state);
+        }
+        "shred-remove" => {
+            tools_cache(state, |t| t.shred_paths.retain(|p| p != arg));
+            shred_list_unchecked(app, state);
+        }
+        "shred-check" => {
+            let paths = tools_cache(state, |t| t.shred_paths.clone()).unwrap_or_default();
+            if paths.is_empty() {
+                return;
+            }
+            tools_call(
+                app,
+                state,
+                "tools.shred_check",
+                json!({ "paths": paths }),
+                |app, state, lang, preview: ShredPreview| {
+                    let view = shred_view(&preview, lang);
+                    tools_cache(state, |t| t.ticket = view.ticket.clone());
+                    set_shred_list(app, &view.rows, &view.summary, view.ticket.is_some());
+                },
+            );
+        }
+        "shred" => {
+            let Some(ticket) = tools_cache(state, |t| t.ticket.take()).flatten() else {
+                return;
+            };
+            app.set_shred_ready(false);
+            tools_call(
+                app,
+                state,
+                "tools.shred",
+                json!({ "ticket": ticket }),
+                |app, state, lang, result: ShredResult| {
+                    tools_cache(state, |t| t.shred_paths.retain(|p| result.refused.contains(p)));
+                    shred_list_unchecked(app, state);
+                    app.set_notice(shred_result_text(&result, lang).into());
+                },
+            );
+        }
+        "fw-block" | "fw-unblock" => {
+            let method = if action == "fw-block" {
+                "tools.firewall_block"
+            } else {
+                "tools.firewall_unblock"
+            };
+            tools_call(
+                app,
+                state,
+                method,
+                json!({ "path": arg.trim() }),
+                |app, _, lang, status: FirewallStatus| {
+                    set_firewall(app, &firewall_view(&status, lang));
+                },
+            );
+        }
+        _ => {}
+    }
+}
+
 /// Hands an https opt-out page to the system's browser.
 fn open_in_browser(url: &str) {
     if !qalaa_command::view::safe_to_open(url) {
@@ -1232,6 +1418,7 @@ fn main() -> Result<(), slint::PlatformError> {
         home: Arc::default(),
         palette: Arc::default(),
         monitor: Mutex::default(),
+        tools: Mutex::default(),
     });
 
     {
@@ -1439,6 +1626,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             match page.as_str() {
                 "monitor" => monitor_page(&app, &state),
+                "tools" => tools_page(&app, &state),
                 "ports" => ports(&app, &state, "listeners.check", None),
                 "credentials" => credentials(&app, &state, "credentials.get".into(), None),
                 "behaviour" => {
@@ -1978,6 +2166,14 @@ fn main() -> Result<(), slint::PlatformError> {
         app.on_monitor_action(move |action, arg| {
             if let Some(app) = weak.upgrade() {
                 monitor_action(&app, &state, action.as_str(), arg.as_str());
+            }
+        });
+    }
+    {
+        let (weak, state) = (app.as_weak(), Arc::clone(&state));
+        app.on_tools_action(move |action, arg| {
+            if let Some(app) = weak.upgrade() {
+                tools_action(&app, &state, action.as_str(), arg.as_str());
             }
         });
     }

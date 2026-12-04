@@ -1258,3 +1258,71 @@ pub struct LogEntry {
     pub message: String,
     pub security: bool,
 }
+
+// --- Tools (core/tools-service.ts) ------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JunkCategory {
+    pub id: String,
+    pub label: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// `tools.junk`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JunkStatus {
+    pub categories: Vec<JunkCategory>,
+    pub checked_at: String,
+}
+
+/// `tools.junk_clean`: what was removed, and the categories measured again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JunkCleaned {
+    pub files: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+    pub categories: Vec<JunkCategory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShredItem {
+    pub path: String,
+    pub refusal: Option<String>,
+    /// full_path, drive, home, system, missing or other.
+    pub reason: Option<String>,
+    /// file, folder, link, missing or other.
+    pub kind: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub partial: bool,
+}
+
+/// `tools.shred_check`: what shredding would destroy, and the one-time ticket for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShredPreview {
+    pub items: Vec<ShredItem>,
+    pub ticket: Option<String>,
+    pub expires_at: Option<String>,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// `tools.shred`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShredResult {
+    pub files: u64,
+    pub bytes: u64,
+    pub refused: Vec<String>,
+}
+
+/// `tools.firewall`, `tools.firewall_block`, `tools.firewall_unblock`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FirewallStatus {
+    pub supported: bool,
+    pub blocked: Vec<String>,
+    /// False when the system's rule list couldn't be read.
+    pub listed: bool,
+}

@@ -889,6 +889,65 @@ fn command_centre_interface() {
         ]
     );
 
+    // --- Tools: junk clean-up, the shredder (limitation always shown, confirmed), program blocking.
+    let tools_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/tools.json")).expect("tools fixture");
+    use qalaa_command::tools_view as tv;
+    app.set_page("tools".into());
+    let tool_calls = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    {
+        let calls = Rc::clone(&tool_calls);
+        app.on_tools_action(move |action, arg| calls.borrow_mut().push((action.to_string(), arg.to_string())));
+    }
+    let junk: qalaa_ipc::JunkStatus = serde_json::from_value(tools_json["junk"].clone()).expect("junk");
+    qalaa_command::set_junk(&app, &tv::junk_rows(&junk.categories, Lang::En));
+    let limits = "File overwriting cannot guarantee permanent erasure on SSDs due to wear-leveling, copy-on-write filesystems such as Btrfs, ZFS and APFS, or cloud-synced drives.";
+    assert!(!labelled(&app, limits).is_empty(), "the shredder's limitation is shown");
+    assert_eq!(
+        labelled(&app, "Clean selected")[0].accessible_enabled(),
+        Some(false),
+        "nothing chosen yet"
+    );
+    labelled(&app, "Application caches")[0].invoke_accessible_default_action();
+    app.set_junk_any_chosen(true);
+    labelled(&app, "Clean selected")[0].invoke_accessible_default_action();
+    assert!(tool_calls.borrow().iter().all(|(a, _)| a != "junk-clean"), "not before confirming");
+    labelled(&app, "Clean selected: Remove the files in the selected categories? Caches are rebuilt when programs need them; files in the trash can't be brought back.")[0]
+        .invoke_accessible_default_action();
+    // Shredding: only after a check, and confirmed.
+    app.set_shred_input("/home/me/old.txt".into());
+    labelled(&app, "Add")[0].invoke_accessible_default_action();
+    let preview: qalaa_ipc::ShredPreview = serde_json::from_value(tools_json["shredCheck"].clone()).expect("preview");
+    let shred = tv::shred_view(&preview, Lang::En);
+    qalaa_command::set_shred_list(&app, &[], "", false);
+    assert_eq!(labelled(&app, "Shred")[0].accessible_enabled(), Some(false), "not before a check");
+    qalaa_command::set_shred_list(&app, &shred.rows, &shred.summary, true);
+    assert!(!labelled(&app, "/home/me").is_empty(), "refused paths are listed");
+    labelled(&app, "Shred")[0].invoke_accessible_default_action();
+    assert!(tool_calls.borrow().iter().all(|(a, _)| a != "shred"), "not before confirming");
+    labelled(&app, &format!("Shred: {}", shred.summary))[0].invoke_accessible_default_action();
+    // Program blocking: confirmed; unsupported systems say so and offer nothing.
+    let fw: qalaa_ipc::FirewallStatus = serde_json::from_value(tools_json["firewall"].clone()).expect("firewall");
+    qalaa_command::set_firewall(&app, &tv::firewall_view(&fw, Lang::En));
+    app.set_fw_input("/Applications/Other.app".into());
+    labelled(&app, "Block")[0].invoke_accessible_default_action();
+    labelled(&app, "Block: /Applications/Other.app")[0].invoke_accessible_default_action();
+    labelled(&app, "Unblock: /Applications/Tool.app")[0].invoke_accessible_default_action();
+    let off: qalaa_ipc::FirewallStatus = serde_json::from_value(tools_json["firewallUnsupported"].clone()).expect("off");
+    qalaa_command::set_firewall(&app, &tv::firewall_view(&off, Lang::En));
+    assert!(labelled(&app, "Full path of the program").is_empty());
+    assert_eq!(
+        *tool_calls.borrow(),
+        vec![
+            ("junk-toggle".to_owned(), "app-cache:1".to_owned()),
+            ("junk-clean".to_owned(), String::new()),
+            ("shred-add".to_owned(), "/home/me/old.txt".to_owned()),
+            ("shred".to_owned(), String::new()),
+            ("fw-block".to_owned(), "/Applications/Other.app".to_owned()),
+            ("fw-unblock".to_owned(), "/Applications/Tool.app".to_owned()),
+        ]
+    );
+
     // --- About carries the Slint credit the royalty-free licence requires.
     app.set_page("about".into());
     assert!(ElementHandle::find_by_element_type_name(&app, "AboutSlint").count() >= 1);
@@ -907,6 +966,11 @@ fn command_centre_interface() {
     assert!(!labelled(&arabic, "الشبكة المنزلية").is_empty());
     assert!(!labelled(&arabic, "الإعدادات").is_empty());
     assert!(!labelled(&arabic, "المراقبة").is_empty());
+    arabic.set_page("tools".into());
+    assert!(
+        !labelled(&arabic, "لا يمكن ضمان المحو النهائي للملفات عن طريق الكتابة فوقها على أقراص SSD بسبب آلية توزيع الكتابة، أو أنظمة الملفات التي تستخدم النسخ عند الكتابة مثل Btrfs وZFS وAPFS، أو الأقراص المتزامنة مع الخدمات السحابية.").is_empty(),
+        "the shredder's limitation in Arabic"
+    );
     arabic.set_page("settings".into());
     assert!(!labelled(&arabic, "اللغة").is_empty(), "combo box labelled");
     assert!(!labelled(&arabic, "المظهر").is_empty(), "combo box labelled");

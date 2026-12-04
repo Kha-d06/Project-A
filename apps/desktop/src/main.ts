@@ -67,7 +67,8 @@ import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { ClipboardService, POLL_MS } from "./core/clipboard-service";
 import { systemClipboard } from "./engine/clipboard";
 import type { BrowsingService } from "./core/browsing-service";
-import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService, createMonitorService } from "./core/feature-services";
+import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService, createMonitorService, createToolsService } from "./core/feature-services";
+import type { ToolsService } from "./core/tools-service";
 import type { MonitorService } from "./core/monitor-service";
 import type { AccountService } from "./core/account-service";
 import type { BackupService } from "./core/backup-service";
@@ -154,6 +155,7 @@ const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
 const programCache = new Map<string, { stamp: string; verdict: ScanResult["verdict"]; title: string | null }>();
 // System monitor, process explorer and local history: core/monitor-service.ts.
 let monitorService: MonitorService | null = null;
+let toolsService: ToolsService | null = null;
 /** Renews the live-reading lease while the classic Monitor screen is open. */
 let monitorLease: NodeJS.Timeout | null = null;
 let integrity: IntegrityMonitor;
@@ -1156,6 +1158,9 @@ const electronHost: CoreHost = {
   get updates() {
     return updateService;
   },
+  get tools() {
+    return toolsService ?? undefined;
+  },
   get monitor() {
     return monitorService ?? undefined;
   },
@@ -1356,13 +1361,16 @@ function registerIpc() {
     await securityCheck();
     return after.disabledStartup;
   });
-  const junk = () => tools.junkCategories(process.platform, homeDir());
-  ipcMain.handle("junk-measure", () => tools.measureJunk(junk()));
+  // Junk clean-up and the shredder: core/tools-service.ts. The classic window still
+  // only shreds what was picked in the system dialog this session.
+  const toolsOrFail = () => {
+    if (!toolsService) throw new Error("The tools aren't ready yet.");
+    return toolsService;
+  };
+  ipcMain.handle("junk-measure", async () => (await toolsOrFail().junk()).categories);
   ipcMain.handle("junk-clean", async (_event, ids: unknown) => {
-    const chosen = stringArray(ids, 10);
-    const result = await tools.cleanJunk(junk(), chosen);
-    logEvent("cleanup", "info", `Removed ${result.files} junk files (${Math.round(result.bytes / 1e6)} MB)`);
-    return result;
+    const { files, bytes, skipped } = await toolsOrFail().junkClean({ ids: stringArray(ids, 10) });
+    return { files, bytes, skipped };
   });
   ipcMain.handle("pick-paths", async (_event, kind: unknown) => {
     const result = await dialog.showOpenDialog(window!, { properties: kind === "folder" ? ["openDirectory", "multiSelections"] : ["openFile", "multiSelections"] });
@@ -1370,20 +1378,16 @@ function registerIpc() {
     return result.canceled ? [] : result.filePaths.map((path) => ({ path, refusal: tools.shredRefusal(path, tools.shredGuard(process.platform, homeDir(), [dataDir()])) }));
   });
   ipcMain.handle("shred", async (_event, paths: unknown, passes: unknown) => {
-    const totals = { files: 0, bytes: 0, refused: [] as string[] };
-    for (const path of stringArray(paths, 100)) {
-      // Only what was picked in the system dialog, and never system folders or Qalaa's data.
-      if (!pickedPaths.has(path) || tools.shredRefusal(path, tools.shredGuard(process.platform, homeDir(), [dataDir()]))) {
-        totals.refused.push(path);
-        continue;
-      }
-      const done = await tools.shred(path, typeof passes === "number" ? passes : 1);
-      pickedPaths.delete(path);
-      totals.files += done.files;
-      totals.bytes += done.bytes;
-    }
-    logEvent("shredder", "info", `Shredded ${totals.files} file(s)`);
-    return totals;
+    const wanted = stringArray(paths, 100);
+    const picked = wanted.filter((path) => pickedPaths.has(path));
+    const refused = wanted.filter((path) => !pickedPaths.has(path));
+    if (!picked.length) return { files: 0, bytes: 0, refused };
+    const preview = await toolsOrFail().shredCheck({ paths: picked });
+    refused.push(...preview.items.filter((i) => i.refusal).map((i) => i.path));
+    if (!preview.ticket) return { files: 0, bytes: 0, refused };
+    const done = await toolsOrFail().shred({ ticket: preview.ticket, passes: typeof passes === "number" ? passes : 1 });
+    for (const path of picked) pickedPaths.delete(path);
+    return { files: done.files, bytes: done.bytes, refused: [...refused, ...done.refused] };
   });
   ipcMain.handle("extensions", async () => (await browsingService.checkExtensions()).extensions?.items ?? []);
 
@@ -1412,22 +1416,15 @@ function registerIpc() {
     for (const finding of result.findings) logEvent("deep-check", finding.severity === "high" ? "alert" : "warning", `${finding.area}: ${finding.item}`);
     return { ...result, checkedAt: new Date().toISOString() };
   });
-  ipcMain.handle("firewall-blocked", () => tools.blockedPrograms());
+  ipcMain.handle("firewall-blocked", async () => (await toolsOrFail().firewall()).blocked);
   ipcMain.handle("firewall-block", async (_event, path: unknown) => {
     if (typeof path !== "string") throw new Error("Expected a program path.");
     // A program from the process explorer (its path is known) or one picked in a dialog.
     const known = pickedPaths.has(path) || ((await explorer.processDetails()) ?? []).some((p) => p.path === path);
     if (!known) throw new Error("Choose the program first.");
-    await tools.blockProgram(path);
-    logEvent("firewall", "info", `Blocked network access: ${path}`);
-    return tools.blockedPrograms();
+    return (await toolsOrFail().firewallBlock({ path })).blocked;
   });
-  ipcMain.handle("firewall-unblock", async (_event, path: unknown) => {
-    if (typeof path !== "string") throw new Error("Expected a program path.");
-    await tools.unblockProgram(path);
-    logEvent("firewall", "info", `Unblocked network access: ${path}`);
-    return tools.blockedPrograms();
-  });
+  ipcMain.handle("firewall-unblock", async (_event, path: unknown) => (await toolsOrFail().firewallUnblock({ path })).blocked);
   ipcMain.handle("process-check", () => processCheck());
   ipcMain.handle("history-check", (_event, days: unknown) => historyCheck(Math.min(90, Math.max(1, Number(days) || 30))));
   ipcMain.handle("history-last", async () => (await browsingService.status()).history);
@@ -1691,6 +1688,7 @@ async function start() {
 
   // Nothing the page asks for (camera, notifications from web content, etc.) is granted.
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  toolsService = createToolsService({ platform: process.platform, dataDir: dir }, homedir(), (kind, level, message) => logEvent(kind, level, message));
   monitorService = await createMonitorService({ platform: process.platform, dataDir: dir }, (event, payload) => {
     coreEmit(event, payload);
     send(event === "monitor.sample" ? "monitor-sample" : "monitor-event", payload);

@@ -32,11 +32,15 @@ export struct MonitorLabels {
 }
 export struct JunkRow { id: string, title: string, detail: string, available: bool, chosen: bool }
 export struct PathRow { path: string, detail: string, refused: bool }
+export struct InfoRow { title: string, detail: string, heading: bool, flagged: bool }
 export struct ToolsLabels {
     title: string, junk-title: string, junk-intro: string, measure: string, clean: string, clean-confirm: string,
     shred-title: string, shred-intro: string, shred-limits: string, shred-path: string, add: string, remove: string,
     check: string, shred: string, cancel: string, fw-title: string, fw-intro: string, fw-path: string, fw-block: string,
     fw-unblock: string, fw-block-confirm: string, more-title: string, more-intro: string, open-startup: string, open-deep: string,
+    files-title: string, files-intro: string, files-path: string, space: string, dupes: string, apps-title: string,
+    apps-intro: string, apps-list: string, apps-filter: string, procs-title: string, procs-intro: string, procs-check: string,
+    open-monitor: string,
 }
 export struct SettingsLabels {
     title: string, general: string, language: string, theme: string, device-name: string, server: string, save: string,
@@ -157,6 +161,25 @@ component Chart inherits Rectangle {
             }
         }
         if legend != "" && chart.path2 != "": Muted { text: legend; font-size: 12px; }
+    }
+}
+
+/// A result list: section headings, and items with a detail line. Flagged items are drawn in the alert colour.
+component InfoRows inherits VerticalLayout {
+    in property <[InfoRow]> rows;
+    spacing: 6px;
+    for row in rows: VerticalLayout {
+        spacing: 2px;
+        padding-top: row.heading ? 6px : 0px;
+        Text {
+            text: row.title;
+            color: row.flagged ? Theme.blocked : Theme.ink;
+            font-weight: row.heading || row.flagged ? 600 : 400;
+            wrap: word-wrap;
+            horizontal-alignment: Theme.rtl ? right : left;
+            accessible-label: row.detail == "" ? row.title : row.title + ". " + row.detail;
+        }
+        if row.detail != "": Muted { text: row.detail; font-size: 12px; }
     }
 }
 
@@ -476,6 +499,14 @@ export component App inherits Window {
     in property <string> fw-note;
     in-out property <string> fw-input;
     in-out property <string> fw-pending;
+    in-out property <string> files-input;
+    in property <string> files-summary;
+    in property <[InfoRow]> files-rows;
+    in-out property <string> apps-filter;
+    in property <string> apps-summary;
+    in property <[InfoRow]> apps-rows;
+    in property <string> procs-summary;
+    in property <[InfoRow]> procs-rows;
     callback tools-action(string, string);
     callback mail-action(string);
     callback brw-action(string);
@@ -1974,6 +2005,62 @@ export component App inherits Window {
                                 Text { text: path; color: Theme.ink; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: Theme.rtl ? right : left; }
                                 Button { text: tools-labels.fw-unblock; accessible-label: tools-labels.fw-unblock + ": " + path; enabled: !busy; clicked => { root.tools-action("fw-unblock", path); } }
                             }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: tools-labels.files-title; }
+                            Muted { text: tools-labels.files-intro; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit { placeholder-text: tools-labels.files-path; accessible-label: tools-labels.files-path; text <=> root.files-input; }
+                                Button { text: tools-labels.space; accessible-label: tools-labels.space + ": " + root.files-input; enabled: !busy && root.files-input != ""; clicked => { root.tools-action("space", root.files-input); } }
+                                Button { text: tools-labels.dupes; accessible-label: tools-labels.dupes + ": " + root.files-input; enabled: !busy && root.files-input != ""; clicked => { root.tools-action("duplicates", root.files-input); } }
+                            }
+                            if files-summary != "": Text { text: files-summary; color: Theme.ink; font-weight: 600; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            InfoRows { rows: files-rows; }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: tools-labels.apps-title; }
+                            Muted { text: tools-labels.apps-intro; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: tools-labels.apps-list; enabled: !busy; clicked => { root.tools-action("apps", ""); } }
+                                if apps-summary != "": LineEdit {
+                                    placeholder-text: tools-labels.apps-filter;
+                                    accessible-label: tools-labels.apps-filter;
+                                    text <=> root.apps-filter;
+                                    edited => { root.tools-action("apps-filter", self.text); }
+                                }
+                            }
+                            if apps-summary != "": Muted { text: apps-summary; }
+                            InfoRows { rows: apps-rows; }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: tools-labels.procs-title; }
+                            Muted { text: tools-labels.procs-intro; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: tools-labels.procs-check; enabled: !busy; clicked => { root.tools-action("process-check", ""); } }
+                                Button { text: tools-labels.open-monitor; clicked => { root.page = "monitor"; } }
+                            }
+                            if procs-summary != "": Text { text: procs-summary; color: Theme.ink; font-weight: 600; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            InfoRows { rows: procs-rows; }
                         }
                     }
 

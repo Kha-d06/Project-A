@@ -32,7 +32,6 @@ import {
 } from "./engine/security";
 import { pendingUpdates, wifiStatus } from "./engine/system";
 import { diskEncryption } from "./engine/encryption";
-import { type ProcessConcern, concernsFor, groupByExecutable, listProcesses } from "./engine/processes";
 import * as vpn from "./engine/vpn";
 import * as monitor from "./engine/monitor";
 import * as explorer from "./engine/explorer";
@@ -47,7 +46,6 @@ import * as vpnGuard from "./engine/vpn-guard";
 import { RansomwareBurst, underAny } from "./engine/behaviour";
 import * as cfa from "./engine/cfa";
 import * as privacyBlock from "./engine/privacy-block";
-import * as utilities from "./engine/utilities";
 import { posture } from "./engine/posture";
 import { IntegrityMonitor } from "./engine/integrity";
 import * as reports from "./engine/reports";
@@ -67,8 +65,9 @@ import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { ClipboardService, POLL_MS } from "./core/clipboard-service";
 import { systemClipboard } from "./engine/clipboard";
 import type { BrowsingService } from "./core/browsing-service";
-import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService, createMonitorService, createToolsService } from "./core/feature-services";
+import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService, createMonitorService, createToolsService, createUtilitiesService } from "./core/feature-services";
 import type { ToolsService } from "./core/tools-service";
+import type { UtilitiesService } from "./core/utilities-service";
 import type { MonitorService } from "./core/monitor-service";
 import type { AccountService } from "./core/account-service";
 import type { BackupService } from "./core/backup-service";
@@ -151,11 +150,10 @@ let updateState: UpdateState = { state: "idle" };
 /** The version whose download passed the signed-manifest check, if any. */
 let verifiedUpdate: string | null = null;
 const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
-// Executable scan results, reused while the file is unchanged (path → size+mtime).
-const programCache = new Map<string, { stamp: string; verdict: ScanResult["verdict"]; title: string | null }>();
 // System monitor, process explorer and local history: core/monitor-service.ts.
 let monitorService: MonitorService | null = null;
 let toolsService: ToolsService | null = null;
+let utilitiesService: UtilitiesService | null = null;
 /** Renews the live-reading lease while the classic Monitor screen is open. */
 let monitorLease: NodeJS.Timeout | null = null;
 let integrity: IntegrityMonitor;
@@ -388,70 +386,27 @@ async function stopOnAccessServer(): Promise<void> {
   credentialService?.configure({ everyOpen: false });
 }
 
-/** Gather {path,size} for every file under a folder the person picks. */
-async function gatherFiles(): Promise<{ root: string; files: utilities.FileEntry[] } | null> {
+/** Disk space, duplicates, installed programs and the running-programs check: core/utilities-service.ts.
+ * The classic window picks the folder; the service reads it. */
+async function pickedFolder(): Promise<string | null> {
   const picked = await dialog.showOpenDialog({ properties: ["openDirectory"] });
-  if (picked.canceled || !picked.filePaths[0]) return null;
-  const root = picked.filePaths[0];
-  const files: utilities.FileEntry[] = [];
-  for await (const path of walk(root, 200_000, (p) => excluded(p))) {
-    try {
-      files.push({ path, size: (await stat(path)).size });
-    } catch {
-      // skip unreadable files
-    }
-  }
-  return { root, files };
+  return picked.canceled || !picked.filePaths[0] ? null : picked.filePaths[0];
+}
+
+function utilities(): UtilitiesService {
+  if (!utilitiesService) throw new Error("The tools aren't ready yet.");
+  return utilitiesService;
 }
 
 async function scanSpace() {
-  const gathered = await gatherFiles();
-  if (!gathered) return null;
-  return {
-    root: gathered.root,
-    largest: utilities.largestFiles(gathered.files, 50),
-    folders: utilities.folderBreakdown(gathered.files, gathered.root),
-  };
-}
-
-/** A sha256 of the first `bytes` of a file, or the whole file when bytes is 0. */
-function hashFile(path: string, bytes: number): Promise<string | null> {
-  return new Promise((resolve) => {
-    const hash = createHash("sha256");
-    const stream = createReadStream(path, bytes > 0 ? { end: bytes - 1 } : {});
-    stream.on("data", (chunk) => hash.update(chunk));
-    stream.on("end", () => resolve(hash.digest("hex")));
-    stream.on("error", () => resolve(null));
-  });
+  const path = await pickedFolder();
+  return path ? utilities().space({ path }) : null;
 }
 
 async function findDuplicateFiles() {
-  const gathered = await gatherFiles();
-  if (!gathered) return null;
-  return { root: gathered.root, groups: await utilities.findDuplicates(gathered.files, hashFile) };
+  const path = await pickedFolder();
+  return path ? utilities().duplicates({ path }) : null;
 }
-
-async function installedApps(): Promise<utilities.InstalledApp[]> {
-  try {
-    if (process.platform === "linux") {
-      const out = await new Promise<string>((resolve) =>
-        execFile("dpkg-query", ["-W", "-f=${Package}\\t${Version}\\n"], { timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }, (_e, stdout) => resolve(String(stdout))),
-      );
-      return utilities.parseDpkg(out);
-    }
-    if (process.platform === "win32") {
-      const out = await new Promise<string>((resolve) =>
-        execFile("powershell.exe", ["-NoProfile", "-Command", "Get-Package | Select-Object Name,Version | ConvertTo-Json -Compress"], { timeout: 30_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (_e, stdout) => resolve(String(stdout))),
-      );
-      return utilities.parseWindowsPackages(out);
-    }
-    const out = await new Promise<string>((resolve) => execFile("ls", ["/Applications"], { timeout: 10_000 }, (_e, stdout) => resolve(String(stdout))));
-    return utilities.parseMacApps(out);
-  } catch {
-    return [];
-  }
-}
-
 
 /** Camera / microphone locks, in the classic renderer's shape, from the shared privacy service. */
 async function privacyBlockStatus() {
@@ -666,36 +621,9 @@ async function securityCheck() {
   };
 }
 
-/** Every running program's executable, scanned (cached while unchanged) and
- * checked for unusual locations. Read-only: nothing is stopped. */
-async function processCheck() {
-  const processes = await listProcesses();
-  if (!processes) return { supported: false, checkedAt: new Date().toISOString(), programs: [], unreadable: 0 };
-  const programs: { name: string; path: string; pids: number[]; concerns: ProcessConcern[]; verdict: ScanResult["verdict"] | null; title: string | null }[] = [];
-  for (const group of groupByExecutable(processes)) {
-    const concerns = concernsFor({ pid: group.pids[0]!, name: group.name, path: group.path, deleted: group.deleted });
-    let verdict: ScanResult["verdict"] | null = null;
-    let title: string | null = null;
-    try {
-      const info = await stat(group.path);
-      const stamp = `${info.size}:${info.mtimeMs}`;
-      const cached = programCache.get(group.path);
-      if (cached && cached.stamp === stamp) {
-        ({ verdict, title } = cached);
-      } else {
-        const result = await scanFile(group.path, context());
-        verdict = result.verdict;
-        title = result.findings[0]?.title ?? null;
-        programCache.set(group.path, { stamp, verdict, title });
-      }
-    } catch {
-      // Deleted or unreadable executable: the location rules still apply.
-    }
-    programs.push({ name: group.name, path: group.path, pids: group.pids.slice(0, 20), concerns, verdict, title });
-  }
-  const rank = (p: (typeof programs)[number]) => (p.verdict === "malicious" ? 0 : p.verdict === "suspicious" ? 1 : p.concerns.length ? 2 : 3);
-  programs.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  return { supported: true, checkedAt: new Date().toISOString(), programs, unreadable: processes.filter((p) => !p.path).length };
+/** Every running program, scanned and checked for unusual locations (the shared utilities service). */
+function processCheck() {
+  return utilities().processCheck();
 }
 
 /** Downloads the threat list from the linked server and compares it with recent
@@ -1161,6 +1089,9 @@ const electronHost: CoreHost = {
   get tools() {
     return toolsService ?? undefined;
   },
+  get utilities() {
+    return utilitiesService ?? undefined;
+  },
   get monitor() {
     return monitorService ?? undefined;
   },
@@ -1460,7 +1391,7 @@ function registerIpc() {
   ipcMain.handle("onaccess-set", (_event, on: unknown) => setOnAccess(Boolean(on)));
   ipcMain.handle("utilities-space", () => scanSpace());
   ipcMain.handle("utilities-duplicates", () => findDuplicateFiles());
-  ipcMain.handle("utilities-apps", () => installedApps());
+  ipcMain.handle("utilities-apps", async () => (await utilities().apps()).apps);
   ipcMain.handle("privacy-block-status", () => privacyBlockStatus());
   ipcMain.handle("mail-status", () => mailService.status());
   ipcMain.handle("mail-connect", async (_event, input: unknown, password: unknown) => {
@@ -1689,6 +1620,7 @@ async function start() {
   // Nothing the page asks for (camera, notifications from web content, etc.) is granted.
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   toolsService = createToolsService({ platform: process.platform, dataDir: dir }, homedir(), (kind, level, message) => logEvent(kind, level, message));
+  utilitiesService = createUtilitiesService({ platform: process.platform }, { isExcluded: (path) => excluded(path), scanFile: (path) => scanFile(path, context()) });
   monitorService = await createMonitorService({ platform: process.platform, dataDir: dir }, (event, payload) => {
     coreEmit(event, payload);
     send(event === "monitor.sample" ? "monitor-sample" : "monitor-event", payload);

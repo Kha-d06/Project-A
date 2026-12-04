@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { type Socket, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -313,6 +313,19 @@ describe.skipIf(process.platform !== "linux")("the background service's tools", 
       expect((await client.call("tools.shred", { ticket: preview.ticket })).error).toMatchObject({ code: "caller_unverified" });
       expect((await client.call("tools.firewall_block", { path: "/usr/bin/curl" })).error).toMatchObject({ code: "caller_unverified" });
       expect(await readFile(victim, "utf8")).toBe("keep me");
+      // Disk space, duplicates, programs: read-only, any client.
+      const files = join(dataDir, "files");
+      await mkdir(files);
+      await writeFile(join(files, "a.txt"), "same");
+      await writeFile(join(files, "b.txt"), "same");
+      expect((await client.call("tools.space", { path: files })).result).toMatchObject({ files: 2, bytes: 8 });
+      const dupes = (await client.call("tools.duplicates", { path: files })).result as { groups: { paths: string[] }[] };
+      expect(dupes.groups.map((g) => g.paths)).toEqual([[join(files, "a.txt"), join(files, "b.txt")]]);
+      expect((await client.call("tools.space", { path: "relative" })).error).toMatchObject({ code: "bad_params" });
+      expect((await client.call("tools.apps")).result).toMatchObject({ apps: expect.any(Array) });
+      const check = (await client.call("tools.process_check")).result as { supported: boolean; programs: { pids: number[] }[] };
+      expect(check.supported).toBe(true);
+      expect(check.programs.some((p) => p.pids.includes(process.pid))).toBe(true);
     } finally {
       host.monitor.stopRecording();
       client.end();

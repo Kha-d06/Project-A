@@ -32,8 +32,9 @@ import type { BackupService } from "./core/backup-service";
 import type { ScheduleService } from "./core/schedule-service";
 import type { SettingsService } from "./core/settings-service";
 import { type UpdateService, manifestUpdater } from "./core/update-service";
-import { type FeatureEnv, createAccountService, createBackupService, createScheduleService, createSettingsService, createUpdateService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createMonitorService, createToolsService } from "./core/feature-services";
+import { type FeatureEnv, createAccountService, createBackupService, createScheduleService, createSettingsService, createUpdateService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createMonitorService, createToolsService, createUtilitiesService } from "./core/feature-services";
 import type { ToolsService } from "./core/tools-service";
+import type { UtilitiesService } from "./core/utilities-service";
 import type { MonitorService } from "./core/monitor-service";
 import { VpnService } from "./core/vpn-service";
 import { ProtectionService, onAccessIdentity } from "./core/protection-service";
@@ -86,7 +87,7 @@ async function mtime(file: string): Promise<string | null> {
   }
 }
 
-export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService }> {
+export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService }> {
   const settingsFile = join(dataDir, "settings.json");
   const historyFile = join(dataDir, "history.json");
   let settings = await loadSettings(settingsFile, defaultSettings(join(homedir(), "Downloads"), [], hostname().slice(0, 80) || "This computer"));
@@ -316,6 +317,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
   // Monitor and process explorer: the minute history records from here on.
   const monitor = await createMonitorService(features, (event, payload) => emit(event, payload));
   const tools = createToolsService(features, homedir(), (kind, level, message) => monitor.log(kind, level, message));
+  const utilities = createUtilitiesService(features, { isExcluded: (path) => isExcluded(path, settings.exclusions), scanFile: (path) => scanFile(path, scanContext()) });
   const history = () => scans.results();
 
   return {
@@ -348,6 +350,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     schedules,
     monitor,
     tools,
+    utilities,
     async homeInput(): Promise<HomeInput> {
       const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
       return {

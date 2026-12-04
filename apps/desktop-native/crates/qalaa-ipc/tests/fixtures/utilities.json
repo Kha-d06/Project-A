@@ -1,0 +1,115 @@
+{
+  "space": {
+    "root": "/home/me/Stuff",
+    "largest": [
+      {
+        "path": "/home/me/Stuff/Videos/big.bin",
+        "size": 5000
+      },
+      {
+        "path": "/home/me/Stuff/Docs/a.txt",
+        "size": 13
+      },
+      {
+        "path": "/home/me/Stuff/Docs/b.txt",
+        "size": 13
+      },
+      {
+        "path": "/home/me/Stuff/Docs/c.txt",
+        "size": 13
+      },
+      {
+        "path": "/home/me/Stuff/empty.txt",
+        "size": 0
+      }
+    ],
+    "folders": [
+      {
+        "path": "/home/me/Stuff/Videos",
+        "size": 5000
+      },
+      {
+        "path": "/home/me/Stuff/Docs",
+        "size": 39
+      },
+      {
+        "path": "/home/me/Stuff/empty.txt",
+        "size": 0
+      }
+    ],
+    "files": 5,
+    "bytes": 5039,
+    "truncated": false,
+    "checkedAt": "2026-12-04T10:00:00.000Z"
+  },
+  "duplicates": {
+    "root": "/home/me/Stuff",
+    "groups": [
+      {
+        "hash": "82b7d6ca0cb5816c140f1b8988bedab0cec48368fd1f0decfeea329730fc2c49",
+        "size": 13,
+        "paths": [
+          "/home/me/Stuff/Docs/a.txt",
+          "/home/me/Stuff/Docs/b.txt"
+        ],
+        "wasted": 13
+      }
+    ],
+    "wasted": 13,
+    "truncated": false,
+    "checkedAt": "2026-12-04T10:00:00.000Z"
+  },
+  "apps": {
+    "apps": [
+      {
+        "name": "bash",
+        "version": "5.2",
+        "removeHint": "sudo apt remove bash"
+      },
+      {
+        "name": "curl",
+        "version": "8.5.0",
+        "removeHint": "sudo apt remove curl"
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z"
+  },
+  "processCheck": {
+    "supported": true,
+    "checkedAt": "2026-12-04T10:00:00.000Z",
+    "programs": [
+      {
+        "name": "bad",
+        "path": "/opt/tools/bad",
+        "pids": [
+          12
+        ],
+        "concerns": [
+          "temp_folder"
+        ],
+        "verdict": "malicious",
+        "title": "Test signature"
+      },
+      {
+        "name": "dropper",
+        "path": "/tmp/dropper",
+        "pids": [
+          14
+        ],
+        "concerns": [
+          "deleted_executable",
+          "temp_folder"
+        ],
+        "verdict": null,
+        "title": null
+      }
+    ],
+    "unreadable": 0
+  },
+  "processCheckUnsupported": {
+    "supported": false,
+    "checkedAt": "2026-12-04T10:00:00.000Z",
+    "programs": [],
+    "unreadable": 0
+  }
+}

@@ -41,6 +41,11 @@ import { Telemetry } from "../engine/telemetry";
 import { MonitorService } from "./monitor-service";
 import { ToolsService } from "./tools-service";
 import * as toolsEngine from "../engine/tools";
+import * as utilitiesEngine from "../engine/utilities";
+import * as processEngine from "../engine/processes";
+import { walk } from "../engine/walk";
+import type { ScanResult } from "../engine/types";
+import { UtilitiesService } from "./utilities-service";
 
 /** A command run with administrator rights (pkexec on Linux). */
 export type Elevate = (command: { command: string; args: string[] }) => Promise<void>;
@@ -294,6 +299,43 @@ export function createToolsService(
       blockedPrograms: () => toolsEngine.blockedPrograms(p),
       blockProgram: (path) => toolsEngine.blockProgram(path, p),
       unblockProgram: (path) => toolsEngine.unblockProgram(path, p),
+    },
+  });
+}
+
+/** Installed programs from the system's own package list. Read-only. */
+export async function installedApps(platform: NodeJS.Platform): Promise<utilitiesEngine.InstalledApp[]> {
+  const run = (file: string, args: string[], timeout: number) =>
+    new Promise<string>((resolve) => execFile(file, args, { timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (_e, stdout) => resolve(String(stdout ?? ""))));
+  try {
+    if (platform === "linux") return utilitiesEngine.parseDpkg(await run("dpkg-query", ["-W", "-f=${Package}\\t${Version}\\n"], 20_000));
+    if (platform === "win32") {
+      return utilitiesEngine.parseWindowsPackages(await run("powershell.exe", ["-NoProfile", "-Command", "Get-Package | Select-Object Name,Version | ConvertTo-Json -Compress"], 30_000));
+    }
+    return utilitiesEngine.parseMacApps(await run("ls", ["/Applications"], 10_000));
+  } catch {
+    return [];
+  }
+}
+
+/** Disk space, duplicates, installed programs and the running-programs check (core/utilities-service.ts). */
+export function createUtilitiesService(
+  env: Pick<FeatureEnv, "platform">,
+  hooks: { isExcluded: (path: string) => boolean; scanFile: (path: string) => Promise<ScanResult> },
+): UtilitiesService {
+  return new UtilitiesService({
+    platform: env.platform,
+    engine: {
+      walk: (root, limit, skip) => walk(root, limit, skip),
+      isExcluded: hooks.isExcluded,
+      largestFiles: (files, limit) => utilitiesEngine.largestFiles(files, limit),
+      folderBreakdown: (files, root) => utilitiesEngine.folderBreakdown(files, root),
+      findDuplicates: (files, hash) => utilitiesEngine.findDuplicates(files, hash),
+      installedApps: () => installedApps(env.platform),
+      listProcesses: () => processEngine.listProcesses(env.platform),
+      groupByExecutable: (processes) => processEngine.groupByExecutable(processes),
+      concernsFor: (process) => processEngine.concernsFor(process),
+      scanFile: hooks.scanFile,
     },
   });
 }

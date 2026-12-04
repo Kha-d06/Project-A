@@ -119,8 +119,12 @@ by default.
   firewall lists the rule. Shredding and firewall changes need a verified
   caller. The startup manager is on the Security posture page and the deep
   check on the Scan page.
-- Still only in the classic app, so Electron can't be removed yet: disk space,
-  the duplicate finder, installed programs and the running-programs check;
+- Also on the Tools page (`core/utilities-service.ts`): what takes up space in a
+  folder, duplicate files (same contents, checked by sha256), installed
+  programs with how to remove each through the system, and a check of every
+  running program (its file scanned, unusual locations flagged). These only
+  read: nothing is deleted, uninstalled or stopped from them.
+- Still only in the classic app, so Electron can't be removed yet:
   security reports and exports; and scan history. The remote-scan
   agent (scans started from the website) also still runs only in the classic
   app. Each needs its handlers moved into `src/core` and a native view before

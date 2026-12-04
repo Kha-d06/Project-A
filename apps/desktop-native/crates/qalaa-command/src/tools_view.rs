@@ -1,7 +1,8 @@
-//! The Tools page's view model: junk clean-up, the file shredder and program
-//! blocking. Plain Rust with no window, tested directly.
+//! The Tools page's view model: junk clean-up, the file shredder, program
+//! blocking, disk space, duplicates, installed programs and the running-programs
+//! check. Plain Rust with no window, tested directly.
 
-use qalaa_ipc::{FirewallStatus, JunkCategory, ShredPreview, ShredResult};
+use qalaa_ipc::{DuplicateReport, FirewallStatus, InstalledApp, JunkCategory, ProcessCheck, ShredPreview, ShredResult, SpaceReport};
 
 use crate::strings::{t, Lang};
 use crate::view::bytes;
@@ -154,10 +155,202 @@ pub fn firewall_view(status: &FirewallStatus, lang: Lang) -> FirewallView {
     }
 }
 
+/// One line of a result list: a section heading, or an item with a detail line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InfoRowView {
+    pub title: String,
+    pub detail: String,
+    pub heading: bool,
+    /// Needs the person's attention (a threat or an unusual location).
+    pub flagged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListView {
+    pub summary: String,
+    pub rows: Vec<InfoRowView>,
+}
+
+/// At most this many installed programs are drawn; the filter narrows the rest.
+pub const MAX_APPS: usize = 300;
+const MAX_ROWS: usize = 50;
+const MAX_DUPLICATE_SETS: usize = 100;
+
+fn heading(title: String) -> InfoRowView {
+    InfoRowView {
+        title,
+        detail: String::new(),
+        heading: true,
+        flagged: false,
+    }
+}
+
+fn item(title: String, detail: String, flagged: bool) -> InfoRowView {
+    InfoRowView {
+        title,
+        detail,
+        heading: false,
+        flagged,
+    }
+}
+
+pub fn space_view(report: &SpaceReport, lang: Lang) -> ListView {
+    let mut summary = fill(
+        lang,
+        "tools.space_summary",
+        &[
+            ("what", files_and_bytes(lang, report.files, report.bytes)),
+            ("root", report.root.clone()),
+        ],
+    );
+    if report.truncated {
+        summary.push_str(t(lang, "tools.truncated"));
+    }
+    let mut rows = Vec::new();
+    if !report.folders.is_empty() {
+        rows.push(heading(t(lang, "tools.space_folders").to_owned()));
+        rows.extend(
+            report
+                .folders
+                .iter()
+                .take(MAX_ROWS)
+                .map(|f| item(f.path.clone(), bytes(f.size), false)),
+        );
+    }
+    if !report.largest.is_empty() {
+        rows.push(heading(t(lang, "tools.space_largest").to_owned()));
+        rows.extend(
+            report
+                .largest
+                .iter()
+                .take(MAX_ROWS)
+                .map(|f| item(f.path.clone(), bytes(f.size), false)),
+        );
+    }
+    ListView { summary, rows }
+}
+
+pub fn duplicates_view(report: &DuplicateReport, lang: Lang) -> ListView {
+    let mut summary = if report.groups.is_empty() {
+        fill(lang, "tools.dupes_none", &[("root", report.root.clone())])
+    } else {
+        fill(
+            lang,
+            "tools.dupes_summary",
+            &[
+                ("n", report.groups.len().to_string()),
+                ("root", report.root.clone()),
+                ("bytes", bytes(report.wasted)),
+            ],
+        )
+    };
+    if report.truncated {
+        summary.push_str(t(lang, "tools.truncated"));
+    }
+    let mut rows = Vec::new();
+    for group in report.groups.iter().take(MAX_DUPLICATE_SETS) {
+        rows.push(heading(fill(
+            lang,
+            "tools.dupe_group",
+            &[("n", group.paths.len().to_string()), ("bytes", bytes(group.size))],
+        )));
+        rows.extend(group.paths.iter().map(|p| item(p.clone(), String::new(), false)));
+    }
+    ListView { summary, rows }
+}
+
+/// How to remove a program, in the reader's language. The service names the
+/// system's own way: a package command, Windows Settings or the macOS Trash.
+fn remove_hint(hint: &str, lang: Lang) -> String {
+    if hint.starts_with("Settings") {
+        t(lang, "tools.remove.windows").to_owned()
+    } else if hint.starts_with("Drag") {
+        t(lang, "tools.remove.mac").to_owned()
+    } else {
+        fill(lang, "tools.remove.command", &[("command", hint.to_owned())])
+    }
+}
+
+pub fn apps_view(apps: &[InstalledApp], filter: &str, lang: Lang) -> ListView {
+    if apps.is_empty() {
+        return ListView {
+            summary: t(lang, "tools.apps_none").to_owned(),
+            rows: Vec::new(),
+        };
+    }
+    let needle = filter.trim().to_lowercase();
+    let matching: Vec<&InstalledApp> = apps
+        .iter()
+        .filter(|a| needle.is_empty() || a.name.to_lowercase().contains(&needle))
+        .collect();
+    let rows: Vec<InfoRowView> = matching
+        .iter()
+        .take(MAX_APPS)
+        .map(|a| {
+            let title = match &a.version {
+                Some(v) => format!("{} {v}", a.name),
+                None => a.name.clone(),
+            };
+            item(title, remove_hint(&a.remove_hint, lang), false)
+        })
+        .collect();
+    let summary = fill(
+        lang,
+        "tools.apps_count",
+        &[("shown", rows.len().to_string()), ("total", apps.len().to_string())],
+    );
+    ListView { summary, rows }
+}
+
+pub fn process_check_view(check: &ProcessCheck, lang: Lang) -> ListView {
+    if !check.supported {
+        return ListView {
+            summary: t(lang, "tools.procs_unsupported").to_owned(),
+            rows: Vec::new(),
+        };
+    }
+    let mut flagged_count = 0;
+    let rows: Vec<InfoRowView> = check
+        .programs
+        .iter()
+        .map(|p| {
+            let threat = matches!(p.verdict.as_deref(), Some("malicious" | "suspicious"));
+            let flagged = threat || !p.concerns.is_empty();
+            if flagged {
+                flagged_count += 1;
+            }
+            let title_text = p.title.clone().unwrap_or_default();
+            let mut parts = vec![match p.verdict.as_deref() {
+                Some(v @ ("malicious" | "suspicious")) => fill(lang, &format!("tools.verdict.{v}"), &[("title", title_text)]),
+                Some("no_known_threat") => t(lang, "tools.verdict.no_known_threat").to_owned(),
+                _ => t(lang, "tools.verdict.unscanned").to_owned(),
+            }];
+            for concern in &p.concerns {
+                match t(lang, &format!("tools.concern.{concern}")) {
+                    "?" => parts.push(concern.clone()),
+                    text => parts.push(text.to_owned()),
+                }
+            }
+            item(format!("{} · {}", p.name, p.path), parts.join(" · "), flagged)
+        })
+        .collect();
+    let mut summary = fill(
+        lang,
+        "tools.procs_summary",
+        &[("n", check.programs.len().to_string()), ("flagged", flagged_count.to_string())],
+    );
+    if check.unreadable > 0 {
+        summary.push_str(&fill(lang, "tools.procs_unreadable", &[("n", check.unreadable.to_string())]));
+    }
+    ListView { summary, rows }
+}
+
 /// An error from a tool, in the reader's language.
 pub fn tools_error(code: &str, message: &str, lang: Lang) -> String {
     match code {
-        "expired" | "not_confirmed" | "not_found" | "unsupported" | "caller_unverified" => t(lang, &format!("tools.err.{code}")).to_owned(),
+        "expired" | "not_confirmed" | "not_found" | "unsupported" | "caller_unverified" | "busy" => {
+            t(lang, &format!("tools.err.{code}")).to_owned()
+        }
         "failed" => fill(lang, "tools.err.failed", &[("message", message.to_owned())]),
         _ => message.to_owned(),
     }
@@ -211,6 +404,68 @@ mod tests {
         assert_eq!(
             tools_error("expired", "", Lang::En),
             "Check the files again before shredding: the check is valid for five minutes."
+        );
+    }
+
+    fn utilities() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/utilities.json")).expect("fixture")
+    }
+
+    #[test]
+    fn space_and_duplicates_in_both_languages() {
+        let json = utilities();
+        let space: SpaceReport = serde_json::from_value(json["space"].clone()).expect("space");
+        let view = space_view(&space, Lang::En);
+        assert_eq!(view.summary, "5 files, 4.9 KB in /home/me/Stuff.");
+        assert!(view.rows[0].heading);
+        assert_eq!(view.rows[1].title, "/home/me/Stuff/Videos");
+        assert_eq!(view.rows[1].detail, "4.9 KB");
+        assert_ne!(space_view(&space, Lang::Ar).rows[0].title, view.rows[0].title);
+        let dupes: DuplicateReport = serde_json::from_value(json["duplicates"].clone()).expect("dupes");
+        let view = duplicates_view(&dupes, Lang::En);
+        assert_eq!(
+            view.summary,
+            "1 sets of identical files in /home/me/Stuff. Keeping one copy of each would free 13 B."
+        );
+        assert_eq!(view.rows[0].title, "2 copies, 13 B each");
+        assert_eq!(view.rows.len(), 3);
+    }
+
+    #[test]
+    fn installed_programs_say_how_to_remove_them_and_filter() {
+        let apps: qalaa_ipc::InstalledApps = serde_json::from_value(utilities()["apps"].clone()).expect("apps");
+        let view = apps_view(&apps.apps, "", Lang::En);
+        assert_eq!(view.rows[0].title, "bash 5.2");
+        assert_eq!(view.rows[0].detail, "Remove with: sudo apt remove bash");
+        assert_eq!(view.summary, "2 of 2 programs shown.");
+        assert_eq!(apps_view(&apps.apps, "CUR", Lang::En).rows.len(), 1);
+        let mac = [InstalledApp {
+            name: "Tool".into(),
+            version: None,
+            remove_hint: "Drag the app to the Trash".into(),
+        }];
+        assert_ne!(
+            apps_view(&mac, "", Lang::Ar).rows[0].detail,
+            apps_view(&mac, "", Lang::En).rows[0].detail
+        );
+        assert_eq!(apps_view(&[], "", Lang::En).summary, "No installed programs could be listed.");
+    }
+
+    #[test]
+    fn running_programs_flag_threats_and_odd_locations() {
+        let json = utilities();
+        let check: ProcessCheck = serde_json::from_value(json["processCheck"].clone()).expect("check");
+        let view = process_check_view(&check, Lang::En);
+        assert_eq!(view.summary, "2 programs checked; 2 need a look.");
+        assert_eq!(view.rows[0].title, "bad · /opt/tools/bad");
+        assert_eq!(view.rows[0].detail, "Known threat: Test signature · runs from a temporary folder");
+        assert!(view.rows[1].detail.contains("deleted or replaced"));
+        assert!(view.rows.iter().all(|r| r.flagged));
+        let off: ProcessCheck = serde_json::from_value(json["processCheckUnsupported"].clone()).expect("off");
+        assert!(process_check_view(&off, Lang::En).rows.is_empty());
+        assert_eq!(
+            tools_error("busy", "", Lang::En),
+            "A folder is already being read. Wait for it to finish."
         );
     }
 }

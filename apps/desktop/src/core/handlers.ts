@@ -28,6 +28,7 @@ import type { AccountService } from "./account-service";
 import type { UpdateService } from "./update-service";
 import type { MonitorService } from "./monitor-service";
 import type { ToolsService } from "./tools-service";
+import type { UtilitiesService } from "./utilities-service";
 import type { BackupService } from "./backup-service";
 import { IpcError } from "./protocol";
 
@@ -88,6 +89,7 @@ export interface CoreHost {
   monitor?: MonitorService;
   /** Junk clean-up, the file shredder and program blocking in the system firewall. */
   tools?: ToolsService;
+  utilities?: UtilitiesService;
 }
 
 export type Handler = (params: unknown) => Promise<unknown>;
@@ -184,6 +186,10 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
     "tools.firewall": async () => need(host.tools, "Program blocking").firewall(),
     "tools.firewall_block": async (params) => need(host.tools, "Program blocking").firewallBlock(params),
     "tools.firewall_unblock": async (params) => need(host.tools, "Program blocking").firewallUnblock(params),
+    "tools.space": async (params) => need(host.utilities, "The disk space check").space(params),
+    "tools.duplicates": async (params) => need(host.utilities, "The duplicate finder").duplicates(params),
+    "tools.apps": async () => need(host.utilities, "The installed programs list").apps(),
+    "tools.process_check": async () => need(host.utilities, "The running programs check").processCheck(),
     "monitor.get": async () => need(host.monitor, "The system monitor").status(),
     "monitor.start": async () => need(host.monitor, "The system monitor").start(),
     "monitor.stop": async () => need(host.monitor, "The system monitor").stop(),

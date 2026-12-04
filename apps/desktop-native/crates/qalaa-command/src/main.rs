@@ -10,7 +10,10 @@ use qalaa_command::monitor_view::{
     security_log_view, services_view,
 };
 use qalaa_command::strings::{t, Lang};
-use qalaa_command::tools_view::{firewall_view, junk_cleaned_text, junk_rows, shred_result_text, shred_view, tools_error, PathRowView};
+use qalaa_command::tools_view::{
+    apps_view, duplicates_view, firewall_view, junk_cleaned_text, junk_rows, process_check_view, shred_result_text, shred_view, space_view,
+    tools_error, PathRowView,
+};
 use qalaa_command::view::{
     alias_notice, brokers_view, browsing_view, clipboard_text, content_protected, credential_text, credentials_view, deep_view,
     filter_palette, home_view, inspector_text, mail_view, network_progress_text, network_view, palette_entries, ports_view, posture_view,
@@ -22,7 +25,7 @@ use qalaa_command::{
     set_offline, set_palette, set_ports, set_posture, set_privacy, set_protection, set_protection_system, set_quarantine, set_sandbox,
     set_scan, set_settings, set_vpn, App,
 };
-use qalaa_command::{set_firewall, set_junk, set_shred_list};
+use qalaa_command::{set_apps, set_files, set_firewall, set_junk, set_process_check, set_shred_list};
 use qalaa_command::{set_monitor_history, set_monitor_lines, set_monitor_live, set_monitor_processes, set_monitor_services};
 use qalaa_ipc::{AccountStatus, BackupProgress, BackupStatus, SettingsView, UpdateStatus};
 use qalaa_ipc::{
@@ -34,7 +37,10 @@ use qalaa_ipc::{
     ConnectionRow, Listing, LogEntry, MonitorHistory, MonitorSample, MonitorStatus, MonitorSupports, ProcessInspection, ProcessRow,
     SecurityLog, ServiceRow,
 };
-use qalaa_ipc::{FirewallStatus, JunkCleaned, JunkStatus, ShredPreview, ShredResult};
+use qalaa_ipc::{
+    DuplicateReport, FirewallStatus, InstalledApp, InstalledApps, JunkCleaned, JunkStatus, ProcessCheck, ShredPreview, ShredResult,
+    SpaceReport,
+};
 use serde_json::json;
 use slint::winit_030::WinitWindowAccessor;
 use slint::ComponentHandle;
@@ -59,6 +65,8 @@ struct ToolsCache {
     shred_paths: Vec<String>,
     ticket: Option<String>,
     junk_chosen: Vec<String>,
+    /// The last installed-programs list, so the filter redraws without asking again.
+    apps: Vec<InstalledApp>,
 }
 
 /// What the Monitor page last received, so filtering and live readings redraw without asking again.
@@ -1115,6 +1123,33 @@ fn tools_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
                 },
             );
         }
+        "space" => tools_call(
+            app,
+            state,
+            "tools.space",
+            json!({ "path": arg.trim() }),
+            |app, _, lang, report: SpaceReport| set_files(app, &space_view(&report, lang)),
+        ),
+        "duplicates" => tools_call(
+            app,
+            state,
+            "tools.duplicates",
+            json!({ "path": arg.trim() }),
+            |app, _, lang, report: DuplicateReport| set_files(app, &duplicates_view(&report, lang)),
+        ),
+        "apps" => tools_call(app, state, "tools.apps", json!({}), |app, state, lang, list: InstalledApps| {
+            set_apps(app, &apps_view(&list.apps, &app.get_apps_filter(), lang));
+            tools_cache(state, |t| t.apps = list.apps);
+        }),
+        "apps-filter" => {
+            let lang = state.lang();
+            if let Some(view) = tools_cache(state, |t| apps_view(&t.apps, arg, lang)) {
+                set_apps(app, &view);
+            }
+        }
+        "process-check" => tools_call(app, state, "tools.process_check", json!({}), |app, _, lang, check: ProcessCheck| {
+            set_process_check(app, &process_check_view(&check, lang))
+        }),
         "fw-block" | "fw-unblock" => {
             let method = if action == "fw-block" {
                 "tools.firewall_block"

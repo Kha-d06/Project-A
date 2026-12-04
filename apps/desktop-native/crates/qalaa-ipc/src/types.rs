@@ -1326,3 +1326,87 @@ pub struct FirewallStatus {
     /// False when the system's rule list couldn't be read.
     pub listed: bool,
 }
+
+/// A file and its size, in bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileSize {
+    pub path: String,
+    pub size: u64,
+}
+
+/// `tools.space`: what is using disk space under one folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceReport {
+    pub root: String,
+    /// The largest files, biggest first.
+    pub largest: Vec<FileSize>,
+    /// Each file or folder directly in `root`, with everything under it added up.
+    pub folders: Vec<FileSize>,
+    pub files: u64,
+    pub bytes: u64,
+    /// The folder holds more files than were read.
+    pub truncated: bool,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuplicateGroup {
+    pub hash: String,
+    pub size: u64,
+    pub paths: Vec<String>,
+    /// Space freed by keeping one copy.
+    pub wasted: u64,
+}
+
+/// `tools.duplicates`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateReport {
+    pub root: String,
+    pub groups: Vec<DuplicateGroup>,
+    pub wasted: u64,
+    pub truncated: bool,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledApp {
+    pub name: String,
+    pub version: Option<String>,
+    /// How to remove it with the system's own tools.
+    pub remove_hint: String,
+}
+
+/// `tools.apps`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledApps {
+    pub apps: Vec<InstalledApp>,
+    pub checked_at: String,
+}
+
+/// One running executable and every process running it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProgramCheck {
+    pub name: String,
+    pub path: String,
+    pub pids: Vec<u32>,
+    /// temp_folder, downloads_folder, deleted_executable, memory_only or hidden_folder.
+    pub concerns: Vec<String>,
+    /// The scanner's verdict, or None when the file couldn't be read.
+    pub verdict: Option<String>,
+    pub title: Option<String>,
+}
+
+/// `tools.process_check`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessCheck {
+    pub supported: bool,
+    pub checked_at: String,
+    pub programs: Vec<ProgramCheck>,
+    /// Processes whose executable couldn't be read.
+    pub unreadable: u64,
+}

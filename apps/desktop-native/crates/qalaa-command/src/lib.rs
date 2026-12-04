@@ -907,7 +907,50 @@ pub fn tools_labels(lang: Lang) -> ToolsLabels {
         more_intro: s("tools.more_intro"),
         open_startup: s("tools.open_startup"),
         open_deep: s("tools.open_deep"),
+        files_title: s("tools.files_title"),
+        files_intro: s("tools.files_intro"),
+        files_path: s("tools.files_path"),
+        space: s("tools.space"),
+        dupes: s("tools.dupes"),
+        apps_title: s("tools.apps_title"),
+        apps_intro: s("tools.apps_intro"),
+        apps_list: s("tools.apps_list"),
+        apps_filter: s("tools.apps_filter"),
+        procs_title: s("tools.procs_title"),
+        procs_intro: s("tools.procs_intro"),
+        procs_check: s("tools.procs_check"),
+        open_monitor: s("tools.open_monitor"),
     }
+}
+
+fn info_rows(view: &tools_view::ListView) -> ModelRc<InfoRow> {
+    let items: Vec<InfoRow> = view
+        .rows
+        .iter()
+        .map(|r| InfoRow {
+            title: r.title.clone().into(),
+            detail: r.detail.clone().into(),
+            heading: r.heading,
+            flagged: r.flagged,
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(items)))
+}
+
+/// Disk space or duplicates for one folder.
+pub fn set_files(app: &App, view: &tools_view::ListView) {
+    app.set_files_summary(view.summary.clone().into());
+    app.set_files_rows(info_rows(view));
+}
+
+pub fn set_apps(app: &App, view: &tools_view::ListView) {
+    app.set_apps_summary(view.summary.clone().into());
+    app.set_apps_rows(info_rows(view));
+}
+
+pub fn set_process_check(app: &App, view: &tools_view::ListView) {
+    app.set_procs_summary(view.summary.clone().into());
+    app.set_procs_rows(info_rows(view));
 }
 
 pub fn set_junk(app: &App, rows: &[tools_view::JunkRowView]) {

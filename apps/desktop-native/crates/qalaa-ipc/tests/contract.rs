@@ -359,3 +359,30 @@ fn tools_fixture_decodes_and_round_trips() {
         assert_eq!(value.expect("encodes"), json[key], "{key} round-trips");
     }
 }
+
+#[test]
+fn utilities_fixture_decodes_and_round_trips() {
+    use qalaa_ipc::{DuplicateReport, InstalledApps, ProcessCheck, SpaceReport};
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/utilities.json")).expect("json");
+    let space: SpaceReport = serde_json::from_value(json["space"].clone()).expect("space");
+    assert_eq!(space.largest[0].size, 5000);
+    assert!(!space.truncated);
+    let dupes: DuplicateReport = serde_json::from_value(json["duplicates"].clone()).expect("duplicates");
+    assert_eq!(dupes.groups[0].paths.len(), 2);
+    let apps: InstalledApps = serde_json::from_value(json["apps"].clone()).expect("apps");
+    assert_eq!(apps.apps[0].remove_hint, "sudo apt remove bash");
+    let check: ProcessCheck = serde_json::from_value(json["processCheck"].clone()).expect("process check");
+    assert_eq!(check.programs[0].verdict.as_deref(), Some("malicious"));
+    assert_eq!(check.programs[1].verdict, None);
+    let unsupported: ProcessCheck = serde_json::from_value(json["processCheckUnsupported"].clone()).expect("unsupported");
+    assert!(!unsupported.supported);
+    for (key, value) in [
+        ("space", serde_json::to_value(&space)),
+        ("duplicates", serde_json::to_value(&dupes)),
+        ("apps", serde_json::to_value(&apps)),
+        ("processCheck", serde_json::to_value(&check)),
+        ("processCheckUnsupported", serde_json::to_value(&unsupported)),
+    ] {
+        assert_eq!(value.expect("encodes"), json[key], "{key} round-trips");
+    }
+}

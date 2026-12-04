@@ -947,6 +947,44 @@ fn command_centre_interface() {
             ("fw-unblock".to_owned(), "/Applications/Tool.app".to_owned()),
         ]
     );
+    // Disk space, duplicates, installed programs and running programs: read-only lists.
+    let util_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/utilities.json")).expect("utilities fixture");
+    tool_calls.borrow_mut().clear();
+    assert_eq!(
+        labelled(&app, "Disk space: ")[0].accessible_enabled(),
+        Some(false),
+        "needs a folder"
+    );
+    app.set_files_input("/home/me/Stuff".into());
+    labelled(&app, "Disk space: /home/me/Stuff")[0].invoke_accessible_default_action();
+    labelled(&app, "Find duplicates: /home/me/Stuff")[0].invoke_accessible_default_action();
+    let space: qalaa_ipc::SpaceReport = serde_json::from_value(util_json["space"].clone()).expect("space");
+    qalaa_command::set_files(&app, &tv::space_view(&space, Lang::En));
+    assert!(!labelled(&app, "/home/me/Stuff/Videos. 4.9 KB").is_empty(), "folder sizes listed");
+    let apps: qalaa_ipc::InstalledApps = serde_json::from_value(util_json["apps"].clone()).expect("apps");
+    assert!(labelled(&app, "Filter by name").is_empty(), "no filter before a list");
+    labelled(&app, "List programs")[0].invoke_accessible_default_action();
+    qalaa_command::set_apps(&app, &tv::apps_view(&apps.apps, "", Lang::En));
+    assert!(!labelled(&app, "Filter by name").is_empty());
+    assert!(!labelled(&app, "curl 8.5.0. Remove with: sudo apt remove curl").is_empty());
+    labelled(&app, "Check running programs")[0].invoke_accessible_default_action();
+    let check: qalaa_ipc::ProcessCheck = serde_json::from_value(util_json["processCheck"].clone()).expect("check");
+    qalaa_command::set_process_check(&app, &tv::process_check_view(&check, Lang::En));
+    assert!(!labelled(
+        &app,
+        "bad · /opt/tools/bad. Known threat: Test signature · runs from a temporary folder"
+    )
+    .is_empty());
+    assert_eq!(
+        *tool_calls.borrow(),
+        vec![
+            ("space".to_owned(), "/home/me/Stuff".to_owned()),
+            ("duplicates".to_owned(), "/home/me/Stuff".to_owned()),
+            ("apps".to_owned(), String::new()),
+            ("process-check".to_owned(), String::new()),
+        ]
+    );
 
     // --- About carries the Slint credit the royalty-free licence requires.
     app.set_page("about".into());
@@ -970,6 +1008,10 @@ fn command_centre_interface() {
     assert!(
         !labelled(&arabic, "لا يمكن ضمان المحو النهائي للملفات عن طريق الكتابة فوقها على أقراص SSD بسبب آلية توزيع الكتابة، أو أنظمة الملفات التي تستخدم النسخ عند الكتابة مثل Btrfs وZFS وAPFS، أو الأقراص المتزامنة مع الخدمات السحابية.").is_empty(),
         "the shredder's limitation in Arabic"
+    );
+    assert!(
+        !labelled(&arabic, "البرامج قيد التشغيل").is_empty(),
+        "the running-programs check in Arabic"
     );
     arabic.set_page("settings".into());
     assert!(!labelled(&arabic, "اللغة").is_empty(), "combo box labelled");

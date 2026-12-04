@@ -15,6 +15,7 @@ import type { SafeDnsService } from "./safe-dns-service";
 import type { SafePayService } from "./safepay-service";
 import type { StartupService } from "./startup-service";
 import type { NotificationService } from "./notification-service";
+import type { MigrationReport } from "./legacy-secrets";
 import type { SandboxService } from "./sandbox-service";
 import type { ScanEngineService } from "./scan-engine-service";
 import type { NetworkService } from "./network-service";
@@ -98,6 +99,8 @@ export interface CoreHost {
   remote?: RemoteService;
   startup?: StartupService;
   notifications?: NotificationService;
+  /** The one-time move of old saved passwords: states and reasons only. */
+  legacyMigration?: () => MigrationReport;
 }
 
 export type Handler = (params: unknown) => Promise<unknown>;
@@ -208,6 +211,7 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
     "tools.apps": async () => need(host.utilities, "The installed programs list").apps(),
     "tools.process_check": async () => need(host.utilities, "The running programs check").processCheck(),
     "remote.get": async () => need(host.remote, "Scans from your Qalaa account").status(),
+    "migration.get": async () => need(host.legacyMigration, "Moving old saved passwords")(),
     "notifications.get": async () => need(host.notifications, "Desktop notifications").status(),
     "notifications.set": async (params) => need(host.notifications, "Desktop notifications").set(params),
     "notifications.take": async () => need(host.notifications, "Desktop notifications").take(),

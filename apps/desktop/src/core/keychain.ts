@@ -27,6 +27,9 @@ export const runWithStdin: StdinRunner = (command, args, input) =>
     const child = execFile(command, args, { timeout: 20_000, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) =>
       error ? reject(new Error(String(stderr || error.message).trim().slice(0, 300))) : resolve(String(stdout)),
     );
+    // A tool that exits without reading its input (a lookup that found nothing) must not
+    // take the service down with an unhandled EPIPE.
+    child.stdin?.on("error", () => undefined);
     child.stdin?.end(input);
   });
 

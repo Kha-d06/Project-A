@@ -238,6 +238,10 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         run: npx vitest run test/clipboard-windows.test.ts
+      - name: Old saved passwords read with real DPAPI
+        working-directory: apps/desktop
+        shell: bash
+        run: npx vitest run test/legacy-secrets.test.ts
 
   desktop-lifecycle-os:
     # Start at login on real systems: systemd user manager, launchd, Task Scheduler.
@@ -276,7 +280,7 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
       - name: Desktop session tools
-        run: sudo apt-get update && sudo apt-get install -y dunst xvfb dbus-x11 xdg-utils
+        run: sudo apt-get update && sudo apt-get install -y dunst xvfb dbus-x11 xdg-utils gnome-keyring libsecret-tools
       - name: Build qalaa-tray
         working-directory: apps/desktop-native
         run: cargo build --locked -p qalaa-tray
@@ -286,6 +290,9 @@ jobs:
       - name: Tray, notifications and qalaa:// links on a real session
         working-directory: apps/desktop
         run: xvfb-run -a dbus-run-session -- node test/tray-linux.mjs ../desktop-native/target/debug/qalaa-tray
+      - name: Old saved passwords moved into a real keyring (gnome-keyring)
+        working-directory: apps/desktop
+        run: dbus-run-session -- sh -c 'echo -n ci | gnome-keyring-daemon --unlock --components=secrets > /dev/null; node test/legacy-linux.mjs'
 
   thunderbird:
     runs-on: ubuntu-latest

@@ -20,6 +20,8 @@ import { acquireInstanceLock } from "./core/instance-lock";
 import { StartupService } from "./core/startup-service";
 import { NotificationService } from "./core/notification-service";
 import { IntegrationService } from "./core/integration-service";
+import { type MigrationReport, migrateLegacySecrets, systemSources } from "./core/legacy-secrets";
+import { MIN_PASSWORD_LENGTH as MIN_BACKUP_PASSWORD } from "./engine/backup";
 import { EXIT_CONFIG, type LaunchCommand } from "./engine/startup";
 import { AliasService } from "./core/alias-service";
 import { BrokerService } from "./core/broker-service";
@@ -39,7 +41,7 @@ import type { BackupService } from "./core/backup-service";
 import type { ScheduleService } from "./core/schedule-service";
 import type { SettingsService } from "./core/settings-service";
 import { type UpdateService, manifestUpdater } from "./core/update-service";
-import { type FeatureEnv, createAccountService, createBackupService, createScheduleService, createSettingsService, createUpdateService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createMonitorService, createToolsService, createUtilitiesService, createReportsService } from "./core/feature-services";
+import { type FeatureEnv, createAccountService, createBackupService, createScheduleService, createSettingsService, createUpdateService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createMonitorService, createToolsService, createUtilitiesService, createReportsService, mailKeychain } from "./core/feature-services";
 import type { ToolsService } from "./core/tools-service";
 import type { UtilitiesService } from "./core/utilities-service";
 import type { ReportsService } from "./core/reports-service";
@@ -97,7 +99,7 @@ async function mtime(file: string): Promise<string | null> {
   }
 }
 
-export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService; remote: RemoteService; startup: StartupService; notifications: NotificationService }> {
+export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService; remote: RemoteService; startup: StartupService; notifications: NotificationService; legacyMigration: () => MigrationReport }> {
   const settingsFile = join(dataDir, "settings.json");
   const historyFile = join(dataDir, "history.json");
   // Every event also passes the notification policy (core/notification-service.ts), which
@@ -315,6 +317,18 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
   };
   const postureService = await createPostureService(features);
   const privacy = createPrivacyService(features);
+  // Passwords earlier (Electron) versions saved go into the keychain first, so the mail and
+  // backup services find them there (core/legacy-secrets.ts).
+  const legacyMigration = await migrateLegacySecrets({
+    dataDir,
+    keychain: mailKeychain(features),
+    sources: systemSources(process.platform, dataDir),
+    accept: (name, secret) => (name === "backup-password" ? secret.length >= MIN_BACKUP_PASSWORD && secret.length <= 1024 : secret.length <= 4096),
+    log: (message) => console.log(message),
+  }).catch((error: unknown) => {
+    console.warn(`Moving old saved passwords didn't finish: ${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  });
   const mailService = await createMailService(features);
   const browsing = createBrowsingService(features);
   // Settings, account, updates, backups and schedules (Settings view).
@@ -473,6 +487,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     reports,
     remote,
     startup: new StartupService({ platform: process.platform, command: launchCommand() }),
+    legacyMigration: () => legacyMigration,
     notifications: await (async () => {
       notifications = new NotificationService({
         file: join(dataDir, "notifications.json"),

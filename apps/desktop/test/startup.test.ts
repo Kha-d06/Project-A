@@ -63,7 +63,8 @@ describe("login entries read back to the command they were given", () => {
     const dir = await temp();
     await writeFile(join(dir, "qalaa-daemon.service"), systemdUnit({ program: process.execPath, args: ["--background", "a b", "100%"] }));
     const result = spawnSync("systemd-analyze", ["verify", join(dir, "qalaa-daemon.service")], { encoding: "utf8" });
-    expect(result.stderr).toBe("");
+    // The host's own units can draw warnings too (CI runners have some); only ours count.
+    expect(result.stderr.split("\n").filter((l) => l.includes("qalaa-daemon"))).toEqual([]);
     expect(result.status).toBe(0);
   });
 

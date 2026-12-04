@@ -93,6 +93,38 @@ qalaa-daemon --integration status        # JSON
 Exec lines quote a path only when it needs quoting: xdg-open's generic mode
 can't start a quoted program.
 
+## Passwords saved by earlier (Electron) versions
+
+Earlier versions kept the mailbox and backup passwords in `mail-key.bin` and
+`backup-key.bin` in the data folder, encrypted with Electron's safeStorage
+(Chromium OSCrypt). At start, before the mail and backup services read the
+keychain, the background service moves them into the system keychain without
+Electron (`engine/os-crypt.ts`, `core/legacy-secrets.ts`):
+
+| System | Old format | Key |
+| --- | --- | --- |
+| Linux | `v11` AES-128-CBC / `v10` without a keyring | the app's password in the Secret Service (`application` = the app's name) / the fixed "peanuts" |
+| macOS | `v10` AES-128-CBC (1003 PBKDF2 rounds) | Keychain item "Qalaa Desktop Safe Storage" (macOS asks the person before another program reads it) |
+| Windows | `v10` AES-256-GCM, or a bare DPAPI blob | `Local State` → `os_crypt.encrypted_key`, unlocked with DPAPI for this user |
+
+Rules: an existing keychain entry is never overwritten; a move counts only
+when the keychain gives back exactly the same password (otherwise the write
+is undone); the old file is deleted only after that; progress and plain-word
+reasons are kept in `legacy-migration.json` (never a password); a start that
+stopped after writing finishes the clean-up next time; an unreadable entry is
+tried at most 3 starts; a keychain that isn't running yet doesn't count.
+`migration.get` over qalaa-ipc reports the states.
+
+Verified: unit tests with blobs made exactly as OSCrypt makes them, for every
+platform and every failure case (`test/legacy-secrets.test.ts`); a real Linux
+keyring (gnome-keyring) with the real service (`test/legacy-linux.mjs`, CI);
+real DPAPI on Windows (same unit test file, CI). Not verified: an upgrade of
+a machine that ran an actual earlier Electron build of Qalaa. The Secret
+Service attribute and the Keychain item name follow Chromium's and
+Electron's naming; if a real old install stored them differently, the entry
+is reported `unreadable` with the reason and the old file is kept, so the
+person can enter the password again and nothing is lost.
+
 ## One service per user
 
 `daemon.lock` in the data folder is created with O_EXCL before anything else

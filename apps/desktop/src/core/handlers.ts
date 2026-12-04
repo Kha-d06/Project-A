@@ -30,6 +30,7 @@ import type { MonitorService } from "./monitor-service";
 import type { ToolsService } from "./tools-service";
 import type { UtilitiesService } from "./utilities-service";
 import type { ReportsService } from "./reports-service";
+import type { RemoteService } from "./remote-service";
 import type { BackupService } from "./backup-service";
 import { IpcError } from "./protocol";
 
@@ -92,6 +93,7 @@ export interface CoreHost {
   tools?: ToolsService;
   utilities?: UtilitiesService;
   reports?: ReportsService;
+  remote?: RemoteService;
 }
 
 export type Handler = (params: unknown) => Promise<unknown>;
@@ -113,7 +115,7 @@ export function toggleChanges(params: unknown): Partial<Record<HomeToggle["key"]
 
 /** Events pushed to every client (the native window and the Guardian pet). */
 export type Emit = (
-  event: "home.changed" | "scan.started" | "scan.progress" | "scan.finished" | "network.progress" | "network.scanned" | "threat.blocked" | "alert" | "clipboard.armed" | "clipboard.cleared" | "safepay.started" | "safepay.ended" | "backup.progress" | "schedule.ran" | "settings.changed" | "monitor.sample" | "monitor.event",
+  event: "home.changed" | "scan.started" | "scan.progress" | "scan.finished" | "network.progress" | "network.scanned" | "threat.blocked" | "alert" | "clipboard.armed" | "clipboard.cleared" | "safepay.started" | "safepay.ended" | "backup.progress" | "schedule.ran" | "settings.changed" | "monitor.sample" | "monitor.event" | "remote.activity",
   payload: unknown,
 ) => void;
 
@@ -192,6 +194,7 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
     "tools.duplicates": async (params) => need(host.utilities, "The duplicate finder").duplicates(params),
     "tools.apps": async () => need(host.utilities, "The installed programs list").apps(),
     "tools.process_check": async () => need(host.utilities, "The running programs check").processCheck(),
+    "remote.get": async () => need(host.remote, "Scans from your Qalaa account").status(),
     "reports.history": async (params) => need(host.reports, "History and reports").history(params),
     "reports.export": async (params) => need(host.reports, "History and reports").export(params),
     "monitor.get": async () => need(host.monitor, "The system monitor").status(),

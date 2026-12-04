@@ -1447,3 +1447,32 @@ pub struct SavedExport {
     /// Always false: exports are ordinary files.
     pub signed: bool,
 }
+
+/// One thing the person's Qalaa account asked this computer to do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteActivity {
+    pub at: String,
+    pub message: String,
+}
+
+/// A folder the account can choose to scan: id and label only, never a path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteFolder {
+    pub id: String,
+    pub label: String,
+}
+
+/// `remote.get`: scans started from the person's Qalaa account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteStatus {
+    pub linked: bool,
+    /// "Allow scans from my Qalaa account" (a setting).
+    pub allowed: bool,
+    pub running: bool,
+    pub folders: Vec<RemoteFolder>,
+    pub last_contact: Option<String>,
+    pub last_error: Option<String>,
+    /// Newest first.
+    pub activity: Vec<RemoteActivity>,
+}

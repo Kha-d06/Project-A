@@ -36,6 +36,7 @@ import { type FeatureEnv, createAccountService, createBackupService, createSched
 import type { ToolsService } from "./core/tools-service";
 import type { UtilitiesService } from "./core/utilities-service";
 import type { ReportsService } from "./core/reports-service";
+import { RemoteService, offeredFolders, personalFolders, sha256File } from "./core/remote-service";
 import { IpcError } from "./core/protocol";
 import type { MonitorService } from "./core/monitor-service";
 import { VpnService } from "./core/vpn-service";
@@ -89,7 +90,7 @@ async function mtime(file: string): Promise<string | null> {
   }
 }
 
-export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService }> {
+export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService; remote: RemoteService }> {
   const settingsFile = join(dataDir, "settings.json");
   const historyFile = join(dataDir, "history.json");
   let settings = await loadSettings(settingsFile, defaultSettings(join(homedir(), "Downloads"), [], hostname().slice(0, 80) || "This computer"));
@@ -266,9 +267,14 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     clipboard.configure({ enabled: settings.clipboardGuard });
   });
   const tunnelFile = join(dataDir, `${vpn.CONNECTION_NAME}.conf`);
+  // Scans started from the account (core/remote-service.ts), created below once scanning is ready.
+  let remote: RemoteService | null = null;
   const account = await createAccountService(features, {
+    linked: () => remote?.start(),
+    agent: () => remote?.linkState() ?? null,
     // The VPN tunnel belongs to the account: forget it on this computer too.
     unlinked: async () => {
+      remote?.stop();
       await vpn.forgetTunnel().catch(() => undefined);
       await rm(tunnelFile, { force: true });
     },
@@ -321,6 +327,41 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
   const tools = createToolsService(features, homedir(), (kind, level, message) => monitor.log(kind, level, message));
   const utilities = createUtilitiesService(features, { isExcluded: (path) => isExcluded(path, settings.exclusions), scanFile: (path) => scanFile(path, scanContext()) });
   const history = () => scans.results();
+  async function updateSignatures(): Promise<void> {
+    try {
+      await signatures.save(await fetchSignatures(settings.serverUrl));
+      signatureError = null;
+    } catch (error) {
+      signatureError = error instanceof Error ? error.message : String(error);
+    }
+    // The native scanner's signed rules and model update with the signatures.
+    await scanEngine.update();
+  }
+  remote = new RemoteService({
+    account: () => account.current(),
+    allowRemote: () => settings.allowRemote,
+    folders: () => offeredFolders(settings.watchFolders, personalFolders(homedir())),
+    homeFolder: () => process.env.SENTINEL_DESKTOP_HOME ?? homedir(),
+    status: () => ({
+      protection: settings.watchEnabled ? "watching" : "paused",
+      signatures: signatures.size,
+      signatures_updated: signatures.meta?.updatedAt ?? null,
+      ransomware_watch: settings.ransomwareWatch,
+      clamav: Boolean(clamBinary),
+      os: process.platform,
+      firewall: postureService.status().firewall?.state ?? null,
+      exposed_risky_ports: null,
+      last_backup: settings.lastBackup?.at ?? null,
+    }),
+    version: () => VERSION,
+    scan: (targets, onProgress) => scans.remote(targets, onProgress),
+    quarantineByHash: (hashes) => scans.quarantineByHash(hashes, sha256File),
+    updateSignatures,
+    unlinked: () => void account.forgetLocal(),
+    emit: (event, payload) => emit(event, payload),
+    log: (message) => monitor.log("remote", "info", message),
+  });
+  remote.start();
   const reports = createReportsService(features, {
     monitor,
     scanHistory: history,
@@ -375,6 +416,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     tools,
     utilities,
     reports,
+    remote,
     async homeInput(): Promise<HomeInput> {
       const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
       return {
@@ -423,16 +465,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     quickScan() {
       return scans.quick();
     },
-    async updateSignatures() {
-      try {
-        await signatures.save(await fetchSignatures(settings.serverUrl));
-        signatureError = null;
-      } catch (error) {
-        signatureError = error instanceof Error ? error.message : String(error);
-      }
-      // The native scanner's signed rules and model update with the signatures.
-      await scanEngine.update();
-    },
+    updateSignatures,
   };
 }
 
@@ -492,7 +525,10 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   const checkCredentials = () => void host.credentials.poll().then((found) => (found.length ? handlers["home.get"]?.(undefined).then((m) => emit("home.changed", m)) : undefined)).catch(() => undefined);
   if (host.credentials.isSupported()) setInterval(checkCredentials, credentialPollMs(process.platform)).unref();
   setInterval(() => void host.safeDns.refreshDomains().catch(() => undefined), 60 * 60 * 1000).unref();
-  const stop = () => void server?.close().then(() => process.exit(0));
+  const stop = () => {
+    host.remote.stop();
+    void server?.close().then(() => process.exit(0));
+  };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   console.log("Qalaa background service ready.");

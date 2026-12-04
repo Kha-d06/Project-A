@@ -303,7 +303,15 @@ jobs:
       - name: Build the native IPC gate, so its tests run instead of being skipped
         working-directory: apps/desktop-native
         run: cargo build --locked -p qalaa-ipc-gate
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The Qalaa API, so the website-to-background-service test runs instead of being skipped
+        working-directory: services/api
+        run: python -m venv .venv && .venv/bin/pip install -e .
       - run: npm test
+        env:
+          QALAA_REQUIRE_API: "1"
       - name: IPC caller authentication as root (another user's connection must be refused by the gate)
         run: sudo -E env "PATH=$PATH" npx vitest run test/ipc-authorize.test.ts
       - run: npm run build

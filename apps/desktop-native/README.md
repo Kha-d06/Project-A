@@ -136,9 +136,14 @@ by default.
   SHA-256 shown after saving helps notice later changes and proves nothing
   about origin. PDF stays in the classic window, which prints it from the same
   HTML.
-- Still only in the classic app, so Electron can't be removed yet: the
-  remote-scan agent (scans started from the website). Each needs its handlers moved into `src/core` and a native view before
-  the shell can go.
+- Scans started from the website: the background service runs the remote-scan
+  agent while the computer is linked (`remote.get` reports it). It offers
+  folders by id and label only, and quarantines only files it found itself
+  that still have the same hash. Settings shows the last contact with the
+  server and how many requests the account made. Turning remote scans on stays
+  a setting that needs a verified caller.
+- Before Electron can go, every classic `ipcMain` channel still has to be
+  audited against `src/core` (Phase 3 in docs/native-migration-checklist.md).
 - Fonts: the window asks for IBM Plex Sans and falls back to the system font;
   the font files are not bundled yet. Tabular numerals are not set yet.
 - Right-to-left: alignment and the order of the main regions are mirrored by

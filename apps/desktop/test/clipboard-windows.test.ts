@@ -24,7 +24,10 @@ function clipboardWorks(): boolean {
 }
 
 describe.runIf(clipboardWorks())("Windows clipboard history exclusion", () => {
-  it("a secret copied by Qalaa is on the clipboard, intact, with the exclusion formats", async () => {
+  // Two cold PowerShell starts that each load Windows Forms: 1.5 s on one CI run, over 5 s on
+  // others. The copy itself keeps its own 5 s limit (engine/clipboard.ts), so a slow copy still
+  // fails here with that error rather than passing.
+  it("a secret copied by Qalaa is on the clipboard, intact, with the exclusion formats", { timeout: 30_000 }, async () => {
     const secret = "pässwörd-سر-482913";
     await systemClipboard("win32")!.writeSecret!(secret);
     const out = ps(

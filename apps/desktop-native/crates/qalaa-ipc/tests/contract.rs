@@ -406,3 +406,17 @@ fn reports_fixture_decodes_and_round_trips() {
         assert_eq!(value.expect("encodes"), json[key], "{key} round-trips");
     }
 }
+
+#[test]
+fn remote_fixture_decodes_and_round_trips() {
+    use qalaa_ipc::RemoteStatus;
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/remote.json")).expect("json");
+    for key in ["unlinked", "linked"] {
+        let status: RemoteStatus = serde_json::from_value(json[key].clone()).expect(key);
+        assert_eq!(serde_json::to_value(&status).expect("encodes"), json[key], "{key} round-trips");
+    }
+    let linked: RemoteStatus = serde_json::from_value(json["linked"].clone()).expect("linked");
+    assert!(linked.linked && linked.running);
+    assert!(linked.folders.iter().all(|f| !f.label.contains('/')));
+    assert!(!linked.activity.is_empty());
+}

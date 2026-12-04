@@ -555,6 +555,7 @@ fn settings_data(c: &mut Client<Stream>) -> Result<SettingsData, IpcError> {
         account: c.call::<AccountStatus>("account.get", None)?,
         updates: c.call::<UpdateStatus>("updates.get", None)?,
         backup: c.call::<BackupStatus>("backup.get", None)?,
+        remote: c.call::<qalaa_ipc::RemoteStatus>("remote.get", None).ok(),
     })
 }
 

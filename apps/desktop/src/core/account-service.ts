@@ -17,7 +17,7 @@ export interface AccountStatus {
   linked: boolean;
   email: string | null;
   server: string | null;
-  /** Whether this host runs the remote-scan agent (the classic app does; the background service doesn't yet). */
+  /** Whether this host runs the remote-scan agent (core/remote-service.ts; both the background service and the classic app do). */
   remoteAgent: boolean;
   allowRemote: boolean;
   lastContact: string | null;

@@ -16,6 +16,7 @@ import { isAbsolute } from "node:path";
 import { isExcluded, sanitizeExclusions } from "../engine/protection";
 import type { Quarantine, QuarantineItem } from "../engine/quarantine";
 import type { ScanContext } from "../engine/scanner";
+import { type Detection, type ScanOutcome, quarantineCandidates } from "../engine/remote";
 import type { ScanResult } from "../engine/types";
 import { IpcError } from "./protocol";
 
@@ -46,9 +47,9 @@ export interface ScanSummary {
 
 export interface ScanStatus {
   scanning: boolean;
-  kind: "quick" | "custom" | null;
+  kind: "quick" | "custom" | "remote" | null;
   progress: { scanned: number; found: number; current: string } | null;
-  last: (ScanTotals & { kind: "quick" | "custom"; finishedAt: string }) | null;
+  last: (ScanTotals & { kind: "quick" | "custom" | "remote"; finishedAt: string }) | null;
   results: ScanSummary[];
   watchFolders: string[];
   exclusions: string[];
@@ -105,9 +106,13 @@ function pathParam(params: unknown, key = "path"): string {
   return value.trim();
 }
 
+function totalsOnly({ scanned, malicious, suspicious }: ScanOutcome): ScanTotals {
+  return { scanned, malicious, suspicious };
+}
+
 export class ScanService {
   private history: (ScanResult & { quarantined?: string })[] = [];
-  private scanningKind: "quick" | "custom" | null = null;
+  private scanningKind: "quick" | "custom" | "remote" | null = null;
   private progress: ScanStatus["progress"] = null;
   private last: ScanStatus["last"] = null;
   private lastProgressAt = 0;
@@ -162,7 +167,36 @@ export class ScanService {
 
   /** The watched folders (usually Downloads). */
   quick(): Promise<ScanTotals> {
-    return this.exclusive("quick", this.deps.watchFolders());
+    return this.exclusive("quick", this.deps.watchFolders().map((path) => ({ path, label: null }))).then(totalsOnly);
+  }
+
+  /**
+   * A scan started from the person's Qalaa account (engine/remote.ts). Folders are
+   * labelled so results name "Downloads", never a full path; progress is counts only.
+   */
+  remote(targets: { path: string; label: string | null }[], onProgress?: (progress: { scanned: number; found: number; folder: string | null }) => void): Promise<ScanOutcome> {
+    return this.exclusive("remote", targets, onProgress);
+  }
+
+  /**
+   * A quarantine command from the account: only files this computer itself found
+   * malicious or suspicious, by hash, and only while the file still has that hash.
+   */
+  async quarantineByHash(hashes: string[], sha256File: (path: string) => Promise<string>): Promise<number> {
+    const already = new Set((await this.deps.quarantine.list()).map((item) => item.originalPath));
+    let moved = 0;
+    for (const entry of quarantineCandidates(this.history, hashes, already)) {
+      try {
+        if ((await sha256File(entry.path)) !== entry.sha256) continue;
+        const item = await this.deps.quarantine.add(entry.path, { sha256: entry.sha256, verdict: entry.verdict, reason: entry.findings[0]?.title ?? "" });
+        entry.quarantined = item.id;
+        moved += 1;
+      } catch {
+        // gone or locked; nothing to move
+      }
+    }
+    if (moved) await this.persist();
+    return moved;
   }
 
   /** Files or folders the person chose. */
@@ -176,7 +210,7 @@ export class ScanService {
         throw new IpcError("not_found", `Nothing at ${p}`);
       });
     }
-    return this.exclusive("custom", paths);
+    return this.exclusive("custom", paths.map((path) => ({ path, label: null }))).then(totalsOnly);
   }
 
   async deep(): Promise<{ findings: DeepFinding[]; checked: string[]; checkedAt: string }> {
@@ -261,40 +295,49 @@ export class ScanService {
     return this.platform === "win32" ? /^[a-z]:[\\/]|^\\\\/i.test(path) : isAbsolute(path);
   }
 
-  private async exclusive(kind: "quick" | "custom", paths: string[]): Promise<ScanTotals> {
+  private async exclusive(
+    kind: "quick" | "custom" | "remote",
+    targets: { path: string; label: string | null }[],
+    onProgress?: (progress: { scanned: number; found: number; folder: string | null }) => void,
+  ): Promise<ScanOutcome> {
     if (this.scanningKind) throw new IpcError("busy", "A scan is already running.");
     this.scanningKind = kind;
     this.progress = { scanned: 0, found: 0, current: "" };
     this.deps.emit?.("scan.started", { kind });
     const totals: ScanTotals = { scanned: 0, malicious: 0, suspicious: 0 };
+    const detections: Detection[] = [];
     try {
       const exclusions = this.deps.exclusions();
       const skip = (path: string) => isExcluded(path, exclusions, this.platform);
       const context = this.deps.context();
-      const one = async (file: string) => {
+      const one = async (file: string, label: string | null) => {
         if (skip(file)) return;
         const result = await this.deps.scanFile(file, context);
         this.history = [result, ...this.history.filter((r) => r.path !== result.path)].slice(0, HISTORY_LIMIT);
         totals.scanned += 1;
         if (result.verdict === "malicious") totals.malicious += 1;
         if (result.verdict === "suspicious") totals.suspicious += 1;
+        if (result.verdict === "malicious" || result.verdict === "suspicious") {
+          detections.push({ name: result.name, folder: label, verdict: result.verdict, title: result.findings[0]?.title ?? "", sha256: result.sha256, quarantined: false });
+        }
         this.progress = { scanned: totals.scanned, found: totals.malicious + totals.suspicious, current: file };
+        onProgress?.({ scanned: totals.scanned, found: totals.malicious + totals.suspicious, folder: label });
         if (this.now() - this.lastProgressAt >= PROGRESS_EVERY_MS) {
           this.lastProgressAt = this.now();
           this.deps.emit?.("scan.progress", this.progress);
         }
       };
-      for (const path of paths) {
+      for (const { path, label } of targets) {
         if (await this.deps.isDirectory(path)) {
-          for await (const file of this.deps.walk(path, 50_000, skip)) await one(file);
+          for await (const file of this.deps.walk(path, 50_000, skip)) await one(file, label);
         } else {
-          await one(path);
+          await one(path, label);
         }
       }
       await this.persist();
       this.last = { ...totals, kind, finishedAt: new Date(this.now()).toISOString() };
       this.deps.emit?.("scan.finished", this.last);
-      return totals;
+      return { ...totals, quarantined: 0, detections };
     } finally {
       this.scanningKind = null;
       this.progress = null;

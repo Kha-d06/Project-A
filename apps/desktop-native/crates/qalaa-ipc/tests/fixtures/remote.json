@@ -1,0 +1,43 @@
+{
+  "unlinked": {
+    "linked": false,
+    "allowed": true,
+    "running": false,
+    "folders": [
+      {
+        "id": "watch-0",
+        "label": "Downloads"
+      },
+      {
+        "id": "documents",
+        "label": "Documents"
+      }
+    ],
+    "lastContact": null,
+    "lastError": null,
+    "activity": []
+  },
+  "linked": {
+    "linked": true,
+    "allowed": true,
+    "running": true,
+    "folders": [
+      {
+        "id": "watch-0",
+        "label": "Downloads"
+      },
+      {
+        "id": "documents",
+        "label": "Documents"
+      }
+    ],
+    "lastContact": "2026-12-04T10:00:00.000Z",
+    "lastError": null,
+    "activity": [
+      {
+        "at": "2026-12-04T10:00:00.000Z",
+        "message": "Scan of Downloads started from your Qalaa account"
+      }
+    ]
+  }
+}

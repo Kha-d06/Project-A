@@ -230,7 +230,7 @@ describe.skipIf(process.platform === "win32")("daemon over a Unix socket", () =>
     }
     expect(JSON.parse(await readFile(join(dataDir, "settings.json"), "utf8")).serverUrl).toBe("https://qalaa.example");
 
-    expect((await client.call("account.get")).result).toMatchObject({ linked: false, remoteAgent: false });
+    expect((await client.call("account.get")).result).toMatchObject({ linked: false, remoteAgent: true });
     // The background service only reports updates; it never installs one.
     expect((await client.call("updates.get")).result).toMatchObject({ installs: false, canInstall: false });
     expect((await client.call("updates.install")).error).toMatchObject({ code: "not_ready" });

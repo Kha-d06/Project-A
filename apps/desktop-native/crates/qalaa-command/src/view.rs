@@ -1666,6 +1666,8 @@ pub struct SettingsData {
     pub account: AccountStatus,
     pub updates: UpdateStatus,
     pub backup: BackupStatus,
+    /// `remote.get`; None from a service that doesn't answer it.
+    pub remote: Option<qalaa_ipc::RemoteStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1800,7 +1802,24 @@ pub fn settings_view(data: &SettingsData, now: i64, lang: Lang) -> SettingsPageV
     } else if let Some(error) = &a.last_error {
         fill(lang, "acct.error", &[("error", error.clone())])
     } else {
-        fill(lang, "acct.contact", &[("when", relative(a.last_contact.as_deref(), now, lang))])
+        let contact = fill(lang, "acct.contact", &[("when", relative(a.last_contact.as_deref(), now, lang))]);
+        // How many times the account asked for something, and when last: counts and times, in the
+        // reader's language (the service's own messages are English).
+        match data
+            .remote
+            .as_ref()
+            .and_then(|r| r.activity.first().map(|latest| (r.activity.len(), latest)))
+        {
+            Some((n, latest)) => format!(
+                "{contact} · {}",
+                fill(
+                    lang,
+                    "acct.activity",
+                    &[("n", n.to_string()), ("when", relative(Some(&latest.at), now, lang))]
+                )
+            ),
+            None => contact,
+        }
     };
     let web = s.web.as_ref();
     let offers_download = u.update.state == "manual"
@@ -2602,6 +2621,7 @@ mod tests {
             account: serde_json::from_value(json["account"].clone()).expect("account"),
             updates: serde_json::from_value(json["updates"].clone()).expect("updates"),
             backup: serde_json::from_value(json["backup"].clone()).expect("backup"),
+            remote: None,
         }
     }
 
@@ -2619,7 +2639,7 @@ mod tests {
         // The background service doesn't run the remote agent: remote scans can't be switched on here.
         let remote = view.toggles.iter().find(|t| t.key == "allowRemote").expect("remote toggle");
         assert!(!remote.available);
-        assert!(view.account_detail.contains("classic app"));
+        assert!(view.account_detail.contains("isn't running"));
         // It only reports updates: automatic installing isn't offered, the download page is.
         assert!(!view.toggles.iter().find(|t| t.key == "autoUpdate").expect("auto").available);
         assert!(view.update_text.contains("1.5.0") && view.update_text.contains("SHA-256"));
@@ -2637,6 +2657,33 @@ mod tests {
         assert_eq!(ar.scan.next, "التالي: خلال 6 يوم");
         assert!(ar.account.contains("me@example.com"));
         assert!(!format!("{view:?}{ar:?}").to_lowercase().contains(" safe"));
+    }
+
+    #[test]
+    fn the_account_card_counts_what_the_account_asked_for() {
+        let mut data = settings_fixture();
+        let remote: serde_json::Value = serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/remote.json")).expect("remote");
+        let status: qalaa_ipc::RemoteStatus = serde_json::from_value(remote["linked"].clone()).expect("linked");
+        data.account.remote_agent = true;
+        data.account.last_contact = status.last_contact.clone();
+        data.remote = Some(status);
+        let now = parse_iso("2026-12-04T10:05:00.000Z").expect("now");
+        let view = settings_view(&data, now, Lang::En);
+        assert!(
+            view.toggles
+                .iter()
+                .find(|t| t.key == "allowRemote")
+                .expect("remote toggle")
+                .available
+        );
+        assert_eq!(
+            view.account_detail,
+            "Last contact with the server: 5 minutes ago · Requests from your Qalaa account since the service started: 1, the latest 5 minutes ago."
+        );
+        let ar = settings_view(&data, now, Lang::Ar);
+        assert!(!ar.account_detail.contains("Requests"));
+        data.remote = None;
+        assert!(!settings_view(&data, now, Lang::En).account_detail.contains("Requests"));
     }
 
     #[test]

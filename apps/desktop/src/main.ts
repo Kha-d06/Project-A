@@ -49,7 +49,8 @@ import * as privacyBlock from "./engine/privacy-block";
 import { posture } from "./engine/posture";
 import { IntegrityMonitor } from "./engine/integrity";
 import { Quarantine } from "./engine/quarantine";
-import { type Detection, type OfferedFolder, type ScanOutcome, RemoteAgent, quarantineCandidates } from "./engine/remote";
+import { type Detection, type ScanOutcome, quarantineCandidates } from "./engine/remote";
+import { RemoteService, offeredFolders } from "./core/remote-service";
 import { type ScanContext, scanFile } from "./engine/scanner";
 import { fetchSignatures, lookupHash, uploadForFullScan } from "./engine/server";
 import { type DesktopSettings, defaultSettings, loadSettings, sanitizeChanges, saveSettings } from "./engine/settings";
@@ -129,7 +130,7 @@ let updateService: UpdateService;
 let backupService: BackupService;
 let scheduleService: ScheduleService;
 const currentAccount = (): LinkedAccount | null => accountService?.current() ?? null;
-let remote: RemoteAgent;
+let remote: RemoteService;
 let personalFolders: string[] = [];
 const backupKeyFile = () => join(dataDir(), "backup-key.bin");
 /** Where earlier versions kept the email password (Electron safeStorage); moved to the keychain at start. */
@@ -893,14 +894,6 @@ async function quarantineByHash(hashes: string[]): Promise<number> {
   return moved;
 }
 
-function offeredFolders(): OfferedFolder[] {
-  const folders: OfferedFolder[] = settings.watchFolders.map((path, index) => ({ id: `watch-${index}`, label: basename(path) || path, path }));
-  const names = ["documents", "desktop", "pictures"] as const;
-  personalFolders.forEach((path, index) => {
-    if (!settings.watchFolders.includes(path)) folders.push({ id: names[index] ?? `folder-${index}`, label: basename(path) || path, path });
-  });
-  return folders;
-}
 
 
 async function updateSignatures(): Promise<void> {
@@ -948,7 +941,7 @@ async function status() {
       const a = currentAccount();
       return a ? { email: a.email, server: a.server } : null;
     })(),
-    remote: { lastContact: remote?.lastContact ?? null, lastError: remote?.lastError ?? null },
+    remote: remote?.linkState() ?? { lastContact: null, lastError: null },
     schedule: { nextScan: scheduleService.next().scan, nextBackup: scheduleService.next().backup },
     backup: await (async () => {
       const b = await backupService.status();
@@ -1100,6 +1093,9 @@ const electronHost: CoreHost = {
   get reports() {
     return reportsService ?? undefined;
   },
+  get remote() {
+    return remote ?? undefined;
+  },
   get monitor() {
     return monitorService ?? undefined;
   },
@@ -1244,7 +1240,7 @@ function registerIpc() {
     nativeTheme.themeSource = settings.theme;
     applyWatching();
     applyPrivacyWatch();
-    void remote.tick();
+    void remote.agent.tick();
     return status();
   });
   // Account and updates: the shared services; these handlers only adapt the replies.
@@ -1680,7 +1676,7 @@ async function start() {
       await vpn.forgetTunnel().catch(() => undefined);
       await rm(vpnFile(), { force: true });
     },
-    agent: () => (remote ? { lastContact: remote.lastContact, lastError: remote.lastError } : null),
+    agent: () => remote?.linkState() ?? null,
   });
   updateService = createUpdateService(features, {
     state: () => updateState,
@@ -1738,10 +1734,10 @@ async function start() {
   }, 6 * 60 * 60 * 1000).unref();
   setInterval(() => void updateSignatures(), SIGNATURE_REFRESH_MS).unref();
 
-  remote = new RemoteAgent({
+  remote = new RemoteService({
     account: () => currentAccount(),
     allowRemote: () => settings.allowRemote,
-    folders: offeredFolders,
+    folders: () => offeredFolders(settings.watchFolders, personalFolders),
     homeFolder: () => process.env.SENTINEL_DESKTOP_HOME ?? homedir(),
     status: () => ({
       protection: settings.watchEnabled ? "watching" : "paused",
@@ -1766,6 +1762,8 @@ async function start() {
       if (Notification.isSupported()) new Notification({ title: "Qalaa Desktop", body: message }).show();
       send("remote-activity", message);
     },
+    emit: (event, payload) => coreEmit(event, payload),
+    log: (message) => logEvent("remote", "info", message),
   });
   if (currentAccount()) remote.start();
 

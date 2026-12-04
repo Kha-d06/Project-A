@@ -23,7 +23,7 @@ accessible labels, loading, empty, error, unsupported and success states).
 | cross-spawn (QA-28) | Blocked / Pending until 12 Dec 2026 | Fixed versions published 28–29 Nov 2026. Override not added. |
 | macOS attack-simulation cancellation (`f762a36`) | Infrastructure cancellation | Job had no runner and no steps; GitHub annotation: "The job was not acquired by Runner of type hosted even after multiple attempts" (15 min acquisition window). Same on 1 Dec for `desktop-native-compile (macos-latest)`. Re-run (CI run 46912842299, attempt 2, 4 Dec 2026): `attack-desktop-os (macos-latest)` passed in under 2 minutes. Verified in CI. |
 
-| desktop e2e failure on re-run of `23b2826` (CI run 47379366542, attempt 2) | Fixed in `b9eb29e` | `#dns-result` waited past 30 s: a reverse lookup of 127.0.0.1 on the runner had no time limit. Lookups now use a resolver with a 2.5 s timeout and one retry, and an 8 s cap per query (unit test with a resolver that never answers). Local e2e passed. Same attempt: `attack-desktop-os (macos-latest)` got a runner and passed. |
+| desktop e2e failure on re-run of `23b2826` (CI run 47379366542, attempt 2) | Fixed in `b9eb29e` | `#dns-result` waited past 30 s: a reverse lookup of 127.0.0.1 on the runner had no time limit. Lookups now use a resolver with a 2.5 s timeout and one retry, and an 8 s cap per query (unit test with a resolver that never answers). Local e2e passed. Same attempt: `attack-desktop-os (macos-latest)` and `desktop-native-compile (macos-latest)` both got runners and passed. |
 
 ## Phase 2: native parity
 

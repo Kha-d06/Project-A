@@ -44,6 +44,23 @@ Known differences that remain, by design:
 - The VPN tunnel file isn't revealed natively.
 - Revealing a file in the file manager: the native app shows the full path.
 
+## Outside the channels: what the classic app does that nothing else does yet
+
+Checked on 4 Dec 2026 against `main.ts`, `daemon.ts`, the native app and the
+release workflows. These block removing Electron, because today the classic
+app is the only thing that does them:
+
+| Need | Classic app (`main.ts`) | Background service and native app today |
+| --- | --- | --- |
+| Starting the service | The classic app *is* the service; it starts at login | `daemon.js` needs a Node runtime and is started by hand (`node dist/daemon.js`); no installer, login item, systemd unit or LaunchAgent starts it |
+| Installers | electron-builder: AppImage, deb, rpm, NSIS, dmg, zip (`release.yml`, `reproducible.yml`) | none for the service plus the native app |
+| Updates | electron-updater with the signed manifest feed | `update-service.ts` checks and downloads; nothing installs a native package |
+| Desktop notifications | `Notification` for detections, alerts, silent-mode-aware | native app shows alerts only while its window is open |
+| Tray / staying in the background | `Tray` menu | none |
+| `qalaa://safepay` links from the extension | registered protocol handler, `open-url` / `second-instance` | `safepay.launch` exists over qalaa-ipc; no handler is registered |
+| Moving secrets saved by older versions | `safeStorage` → system keychain on start | not needed by fresh installs; upgrades from a classic install still need it once |
+| PDF reports | prints HTML in a hidden window | HTML, CSV, JSON (by design, above) |
+
 | Classic channel | qalaa-ipc / native equivalent |
 | --- | --- |
 | `status` | home.get, scan.get |

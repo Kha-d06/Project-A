@@ -23,6 +23,8 @@ accessible labels, loading, empty, error, unsupported and success states).
 | cross-spawn (QA-28) | Blocked / Pending until 12 Dec 2026 | Fixed versions published 28–29 Nov 2026. Override not added. |
 | macOS attack-simulation cancellation (`f762a36`) | Infrastructure cancellation | Job had no runner and no steps; GitHub annotation: "The job was not acquired by Runner of type hosted even after multiple attempts" (15 min acquisition window). Same on 1 Dec for `desktop-native-compile (macos-latest)`. Re-run (CI run 46912842299, attempt 2, 4 Dec 2026): `attack-desktop-os (macos-latest)` passed in under 2 minutes. Verified in CI. |
 
+| desktop e2e failure on re-run of `23b2826` (CI run 47379366542, attempt 2) | Fixed in `b9eb29e` | `#dns-result` waited past 30 s: a reverse lookup of 127.0.0.1 on the runner had no time limit. Lookups now use a resolver with a 2.5 s timeout and one retry, and an 8 s cap per query (unit test with a resolver that never answers). Local e2e passed. Same attempt: `attack-desktop-os (macos-latest)` got a runner and passed. |
+
 ## Phase 2: native parity
 
 | View / component | Status | Evidence |
@@ -40,7 +42,8 @@ accessible labels, loading, empty, error, unsupported and success states).
 | --- | --- | --- |
 | Audit every `ipcMain` channel against qalaa-ipc | Done; tested locally | `docs/electron-ipc-audit.md`: 104 channels mapped, each named method checked to exist in `handlers.ts`. Gaps found and closed: silent mode (`home.silent`), watched folders (`protection.watch_add`/`watch_remove`), storage inspector (`tools.storage`), DNS lookup and interfaces (`tools.dns_lookup`, `tools.interfaces`), with tests and native views (EN/AR). |
 | Settings keys only the classic window acts on | Implemented, tested locally; CI pending | Removable-drive scanning (`protection.removable`), system-change watching (`protection.system_watch`) and automatic quarantine (`protection.auto_quarantine`) now run in the background service with the same engine watchers; off needs a verified caller. Tests: `protection-service.test.ts` (unit tests, and a real-daemon test where a test drive with EICAR is connected, noted, scanned and announced), `system-tools.test.ts` (authorization), `protection.json` fixture and `contract.rs`, `view.rs` (toggles, alert text), `ui.rs`. Startup-entry and drop-folder watching are tested with fakes only (they watch the real home folder and `/tmp`). |
-| Remove the renderer, Electron dependencies, `main.ts` and build scripts | Pending | Gated on the row above and a green CI (apart from QA-28/QA-30). |
+| Needs outside the channels (service start-up, installers, updates, notifications, tray, `qalaa://safepay` handler, legacy secret migration) | Pending: not implemented | Listed in `docs/electron-ipc-audit.md` ("Outside the channels"). Today only the classic app starts at login, ships as an installer, installs updates, shows desktop notifications and opens SafePay links from the extension. |
+| Remove the renderer, Electron dependencies, `main.ts` and build scripts | Pending | Gated on both rows above and a green CI (apart from QA-28/QA-30). Removing it now would leave no installable, self-starting desktop product. |
 
 ## Phase 4: releases and Pages
 

@@ -1,0 +1,67 @@
+# Native migration and distribution checklist
+
+The working record for the final roadmap: native parity (views 10 to 13 and the
+remote-scan agent), removing the Electron shell, and release distribution.
+Updated as each milestone lands. Evidence levels:
+
+- **Implemented**: code or configuration exists.
+- **Tested locally**: the relevant tests ran and passed in the development container.
+- **Verified in CI**: the relevant GitHub Actions job passed.
+- **Verified on real hardware**: confirmed on an actual target device.
+- **Blocked / Pending**: an external, manual or unresolved dependency.
+
+Architecture for every migrated feature: legacy handler → shared service in
+`apps/desktop/src/core/` → typed qalaa-ipc contract (fixture checked by Vitest and
+the Rust client) → thin Electron adapter → native Slint view (English and Arabic,
+accessible labels, loading, empty, error, unsupported and success states).
+
+## Phase 1: CI health and dependency audit
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| tar audit finding (QA-30) | Blocked / Pending until 12 Dec 2026 | Fixed only in tar ≥ 8.0.2, published 28 Nov 2026; the two-week rule allows it from 12 Dec. Dev dependency of electron-builder only; `npm audit --omit=dev`: 0. Recorded in `docs/security-audit.md`. |
+| cross-spawn (QA-28) | Blocked / Pending until 12 Dec 2026 | Fixed versions published 28–29 Nov 2026. Override not added. |
+| macOS attack-simulation cancellation (`f762a36`) | Infrastructure cancellation | Job had no runner and no steps; GitHub annotation: "The job was not acquired by Runner of type hosted even after multiple attempts" (15 min acquisition window). Same on 1 Dec for `desktop-native-compile (macos-latest)`. Re-run (CI run 46912842299, attempt 2, 4 Dec 2026): `attack-desktop-os (macos-latest)` passed in under 2 minutes. Verified in CI. |
+
+## Phase 2: native parity
+
+| View / component | Status | Evidence |
+| --- | --- | --- |
+| View 10: Settings, account, updates, backups, schedules | Implemented, tested locally; CI: all jobs except the audit step (QA-28/QA-30) | Commit `f762a36` |
+| View 11: Monitor and process explorer | Implemented, tested locally; CI pending | `core/monitor-service.ts` shared by the daemon and the Electron adapters; `monitor.*` methods; process and service changes in the verified-caller set; `monitor.json` fixture checked by Vitest and `contract.rs`; native page with Slint path charts, confirmation for every destructive change, EN/AR. Tests: `monitor-service.test.ts` (16), daemon socket test on real processes (`core-ipc.test.ts`), `monitor_view` unit tests (4), `ui.rs` Monitor section, Electron e2e (process explorer through the new service). Measured: +0.6% of one core and +9 MB in the daemon while sampling; window ~3% of one core on the page (Xvfb). Not measured on real hardware, Windows or macOS. |
+| View 12: Tools (junk, shredder, deep check, startup, program blocking) | Pending | |
+| View 13: History and reports | Pending | |
+| Remote-scan agent in the background service | Pending | |
+
+## Phase 3: Electron removal
+
+Pending: gated on Phase 2 and a green CI (apart from QA-28/QA-30).
+
+## Phase 4: releases and Pages
+
+Pending: gated on Phase 3.
+
+## External and manual gates
+
+- External cryptographic review.
+- Real-device Argon2id benchmark.
+- QA-28 and QA-30 dependency age (12 Dec 2026).
+- Signing ceremony and certificates.
+- Two-user Windows VM test.
+- Roadmap items R2 to R9 and W2.3.
+
+## Milestone log
+
+### View 11: Monitor and process explorer (4 Dec 2026)
+
+- Files: `apps/desktop/src/core/monitor-service.ts` (new), `handlers.ts`, `authorize.ts`,
+  `feature-services.ts`, `daemon.ts`, `main.ts`, `preload.ts`, `renderer/app.ts` (inspect by
+  PID), tests `monitor-service.test.ts` (new) and `core-ipc.test.ts`; `qalaa-ipc` types,
+  `tests/fixtures/monitor.json` and `contract.rs`; `qalaa-command` `monitor_view.rs` (new),
+  `lib.rs`, `main.rs` (lease, events, actions, `--page`), `ui/app.slint`, `strings.rs`, `tests/ui.rs`.
+- Tests run locally: typecheck; Vitest 627 (one unrelated DNS-helper timing test timed out under
+  full-suite load and passed alone, 9/9); Electron e2e on Xvfb, all checks passed; cargo fmt,
+  clippy `-D warnings`, `cargo test --workspace` all passing.
+- Behaviour change in the classic window: "Details" now inspects by PID from the shown list instead
+  of a free path, and ending or suspending requires the listed name and program to still match.
+- Blockers: none new. Next target: View 12 (Tools).

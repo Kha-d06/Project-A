@@ -75,9 +75,9 @@ by default.
 
 - Native today: Home, Scan, Quarantine, Protection, Security posture, Privacy,
   Email, Browsing check, Home network, VPN, Ports, Credentials, Behaviour,
-  Brokers, Settings and About. Posture, Privacy, Email, Browsing check and the
-  Settings services (preferences, account link, updates, encrypted backups,
-  schedules) run on the same services in both hosts
+  Brokers, Monitor, Settings and About. Posture, Privacy, Email, Browsing check,
+  the monitor and the Settings services (preferences, account link, updates,
+  encrypted backups, schedules) run on the same services in both hosts
   (`apps/desktop/src/core/feature-services.ts`), so the classic window and the
   native one share their state, files and keychain entries.
 - Settings in the native window: language and appearance switch at once;
@@ -94,8 +94,23 @@ by default.
   to the server's download page; it never downloads or installs anything. Only
   the classic app installs, and only an update that passed the signed-manifest
   check. The scheduler (scans and backups) now runs in whichever host runs.
-- Still only in the classic app, so Electron can't be removed yet: the system
-  monitor and process explorer; the tools tab (clean-up and junk, file
+- Monitor in the native window (`core/monitor-service.ts`): live processor,
+  memory, disk, network and GPU charts drawn as native vector paths; a
+  minute-by-minute history (last hour, 24 hours, 7 days) from the local
+  telemetry.db; processes, services, connections, the system log, security
+  events and Qalaa's own log. Live readings run only while a client holds a
+  lease (renewed every 30 s, given back when the page is left, expiring a
+  minute after the last renewal). Readings the system doesn't give show "not
+  available", and a list the system refuses says so instead of looking empty.
+  Ending, suspending or resuming a process and changing a service are confirmed
+  in the window, need a caller verified by qalaa-ipc-gate, act only on a
+  process from the list that still has the same name and program, and never on
+  operating-system processes or Qalaa itself; each change goes into the Qalaa
+  log. Exporting events and reports moves with History & reports (View 13).
+  Measured on Linux (4 cores, Xvfb software rendering): live sampling adds about
+  0.6% of one core and 9 MB to the background service; the window uses about 3%
+  of one core on the Monitor page and none on Home.
+- Still only in the classic app, so Electron can't be removed yet: the tools tab (clean-up and junk, file
   shredder, deep check, startup manager list, program firewall blocking);
   security reports and the security log; and scan history. The remote-scan
   agent (scans started from the website) also still runs only in the classic

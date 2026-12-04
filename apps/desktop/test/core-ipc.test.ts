@@ -2,7 +2,7 @@ import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { type Socket, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createHandlers, toggleChanges } from "../src/core/handlers";
 import { type HomeInput, buildHome } from "../src/core/home";
@@ -239,6 +239,54 @@ describe.skipIf(process.platform === "win32")("daemon over a Unix socket", () =>
     expect((await client.call("backup.run")).error).toMatchObject({ code: "not_set_up" });
     expect((await client.call("backup.verify", { file: "../../etc/passwd", password: "x" })).error).toMatchObject({ code: "bad_params" });
     client.end();
+  });
+});
+
+describe.skipIf(process.platform !== "linux")("the background service's monitor (real system readings)", () => {
+  it("leases live readings, lists real processes, and refuses changes from an unverified caller", { timeout: 30_000 }, async () => {
+    const { spawn } = await import("node:child_process");
+    const dataDir = await mkdtemp(join(tmpdir(), "qalaa-daemon-monitor-"));
+    await writeFile(join(dataDir, "settings.json"), JSON.stringify({ language: "en" }));
+    const endpoint = join(dataDir, "d.sock");
+    const paths = { ...ipcPaths("linux", { QALAA_IPC_ENDPOINT: endpoint }, dataDir) };
+    let server: IpcServer | null = null;
+    const broadcast = (event: Parameters<IpcServer["broadcast"]>[0], payload: unknown) => server?.broadcast(event, payload);
+    const host = await createDaemonHost(dataDir, broadcast);
+    server = await startIpcServer(paths, createHandlers(host, broadcast), { version: host.version });
+    servers.push(server);
+    const client = await Client.connect(endpoint);
+    await client.call("hello", { token: (await readFile(paths.tokenFile, "utf8")).trim(), client: "test" });
+    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    try {
+      const started = (await client.call("monitor.start")).result as { sampling: boolean; historyAvailable: boolean };
+      expect(started).toMatchObject({ sampling: true, historyAvailable: true });
+      await vi.waitFor(() => expect(client.events.some((e) => e.event === "monitor.sample")).toBe(true), { timeout: 10_000 });
+      const sample = client.events.find((e) => e.event === "monitor.sample")!.payload as { cpu: { total: number }; memory: { total: number } };
+      expect(sample.memory.total).toBeGreaterThan(0);
+      const list = (await client.call("monitor.processes")).result as { available: boolean; items: { pid: number; name: string; protected: boolean }[] };
+      expect(list.available).toBe(true);
+      expect(list.items.find((p) => p.pid === sleeper.pid)).toMatchObject({ name: "sleep", protected: false });
+      expect(list.items.find((p) => p.pid === process.pid)).toMatchObject({ protected: true });
+      // Ending a process, or changing a service, needs a verified caller: refused before the handler runs.
+      for (const [method, params] of [
+        ["monitor.process_control", { pid: sleeper.pid, name: "sleep", action: "end" }],
+        ["monitor.service_control", { name: "ssh.service", action: "stop" }],
+        ["monitor.service_startup", { name: "ssh.service", enabled: false }],
+      ] as const) {
+        expect((await client.call(method, params)).error, method).toMatchObject({ code: "caller_unverified" });
+      }
+      expect(sleeper.exitCode).toBeNull();
+      // The same check a verified caller goes through, on the real process.
+      const exited = new Promise((resolve) => sleeper.once("exit", resolve));
+      await host.monitor.processControl({ pid: sleeper.pid, name: "sleep", action: "end" });
+      await exited;
+      expect((await client.call("monitor.security_log", { limit: 5 })).result).toMatchObject({ available: true, events: [{ kind: "process" }] });
+      expect((await client.call("monitor.stop")).result).toMatchObject({ sampling: false });
+    } finally {
+      sleeper.kill();
+      host.monitor.stopRecording();
+      client.end();
+    }
   });
 });
 

@@ -264,3 +264,70 @@ fn decodes_every_update_state() {
         assert_eq!(back, serde_json::from_str::<serde_json::Value>(raw).expect("json"), "{raw}");
     }
 }
+
+#[test]
+fn monitor_fixture_decodes_and_round_trips() {
+    use qalaa_ipc::{
+        ConnectionRow, Listing, LogEntry, MonitorHistory, MonitorSample, MonitorStatus, ProcessInspection, ProcessRow, SecurityLog,
+        ServiceDetails, ServiceRow,
+    };
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/monitor.json")).expect("json");
+    let status: MonitorStatus = serde_json::from_value(json["status"].clone()).expect("status");
+    assert!(status.supports.suspend && status.history_available);
+    assert_eq!(status.live[0].cpu.temperature, None, "unavailable stays unavailable");
+    assert_eq!(status.live[0].network, None);
+    let sample: MonitorSample = serde_json::from_value(json["sample"].clone()).expect("sample");
+    assert_eq!(sample.gpus[0].utilization, None);
+    assert_eq!(sample.network.as_ref().map(|n| n.rx_per_sec), Some(100.0));
+    let history: MonitorHistory = serde_json::from_value(json["history"].clone()).expect("history");
+    assert_eq!(history.points.len(), 1);
+    let log: SecurityLog = serde_json::from_value(json["securityLog"].clone()).expect("log");
+    assert_eq!(log.events[0].kind, "process");
+    let processes: Listing<ProcessRow> = serde_json::from_value(json["processes"].clone()).expect("processes");
+    assert!(processes.items.iter().find(|p| p.name == "systemd").is_some_and(|p| p.protected));
+    assert!(processes.items.iter().find(|p| p.name == "editor").is_some_and(|p| !p.protected));
+    let connections: Listing<ConnectionRow> = serde_json::from_value(json["connections"].clone()).expect("connections");
+    assert_eq!(connections.items[0].state, "LISTEN");
+    let services: Listing<ServiceRow> = serde_json::from_value(json["services"].clone()).expect("services");
+    assert_eq!(services.items[0].name, "ssh.service");
+    let details: ServiceDetails = serde_json::from_value(json["serviceDetails"].clone()).expect("details");
+    assert_eq!(details.depends_on, vec!["network.target"]);
+    let events: Listing<LogEntry> = serde_json::from_value(json["events"].clone()).expect("events");
+    let security: Listing<LogEntry> = serde_json::from_value(json["securityEvents"].clone()).expect("security events");
+    assert!(security.items[0].security && security.note.is_some());
+    let unavailable: Listing<ConnectionRow> = serde_json::from_value(json["unavailable"].clone()).expect("unavailable");
+    assert!(!unavailable.available && unavailable.items.is_empty());
+    let inspect: ProcessInspection = serde_json::from_value(json["inspect"].clone()).expect("inspect");
+    assert_eq!(inspect.signature.status, "package");
+    for (key, value) in [
+        ("status", serde_json::to_value(&status)),
+        ("sample", serde_json::to_value(&sample)),
+        ("history", serde_json::to_value(&history)),
+        ("securityLog", serde_json::to_value(&log)),
+        ("processes", serde_json::to_value(&processes)),
+        ("connections", serde_json::to_value(&connections)),
+        ("services", serde_json::to_value(&services)),
+        ("serviceDetails", serde_json::to_value(&details)),
+        ("events", serde_json::to_value(&events)),
+        ("securityEvents", serde_json::to_value(&security)),
+        ("unavailable", serde_json::to_value(&unavailable)),
+        ("inspect", serde_json::to_value(&inspect)),
+    ] {
+        assert_eq!(
+            numbers_as_f64(value.expect("encodes")),
+            numbers_as_f64(json[key].clone()),
+            "{key} round-trips"
+        );
+    }
+}
+
+/// JSON from the service writes 10, Rust's f64 writes 10.0: the same number.
+fn numbers_as_f64(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Number(n) => n.as_f64().and_then(serde_json::Number::from_f64).map_or(Value::Null, Value::Number),
+        Value::Array(items) => Value::Array(items.into_iter().map(numbers_as_f64).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(k, v)| (k, numbers_as_f64(v))).collect()),
+        other => other,
+    }
+}

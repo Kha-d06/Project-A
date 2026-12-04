@@ -5,6 +5,10 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use qalaa_command::monitor_view::{
+    connections_view, events_view, history_charts, inspection_text, live_charts, live_summary, monitor_error, processes_view,
+    security_log_view, services_view,
+};
 use qalaa_command::strings::{t, Lang};
 use qalaa_command::view::{
     alias_notice, brokers_view, browsing_view, clipboard_text, content_protected, credential_text, credentials_view, deep_view,
@@ -17,11 +21,16 @@ use qalaa_command::{
     set_offline, set_palette, set_ports, set_posture, set_privacy, set_protection, set_protection_system, set_quarantine, set_sandbox,
     set_scan, set_settings, set_vpn, App,
 };
+use qalaa_command::{set_monitor_history, set_monitor_lines, set_monitor_live, set_monitor_processes, set_monitor_services};
 use qalaa_ipc::{AccountStatus, BackupProgress, BackupStatus, SettingsView, UpdateStatus};
 use qalaa_ipc::{
     BehaviourStatus, BrokerStatus, BrowsingStatus, Client, CredentialChecks, CredentialStatus, DeepCheck, HomeModel, IpcError,
     ListenerStatus, MailStatus, Message, NetworkStatus, PostureStatus, PrivacyStatus, ProtectionStatus, QuarantineItem, QuarantineList,
     SandboxList, SandboxRun, ScanDetails, ScanStatus, Stream, SystemChecks, VpnStatus,
+};
+use qalaa_ipc::{
+    ConnectionRow, Listing, LogEntry, MonitorHistory, MonitorSample, MonitorStatus, MonitorSupports, ProcessInspection, ProcessRow,
+    SecurityLog, ServiceRow,
 };
 use serde_json::json;
 use slint::winit_030::WinitWindowAccessor;
@@ -37,6 +46,25 @@ struct State {
     client: Shared<Option<Client<Stream>>>,
     home: Shared<Option<HomeModel>>,
     palette: Shared<Vec<PaletteEntry>>,
+    monitor: Mutex<MonitorCache>,
+}
+
+/// What the Monitor page last received, so filtering and live readings redraw without asking again.
+#[derive(Default)]
+struct MonitorCache {
+    /// The page holds a live-reading lease (renewed every 30 s, given back on leaving).
+    active: bool,
+    samples: Vec<MonitorSample>,
+    live_events: Vec<LogEntry>,
+    supports: Option<MonitorSupports>,
+    processes: Option<Listing<ProcessRow>>,
+    services: Option<Listing<ServiceRow>>,
+    connections: Option<Listing<ConnectionRow>>,
+    events: Option<Listing<LogEntry>>,
+    /// Suspended from this window (Linux and macOS show a stopped state too).
+    suspended: Vec<u32>,
+    hours: u32,
+    filter: String,
 }
 
 impl State {
@@ -667,6 +695,260 @@ fn settings_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
     }
 }
 
+// --- Monitor -------------------------------------------------------------------------------
+
+/// Live readings kept for the charts (three minutes at one every two seconds).
+const LIVE_SAMPLES: usize = 90;
+
+fn monitor_cache<R>(state: &State, f: impl FnOnce(&mut MonitorCache) -> R) -> Option<R> {
+    state.monitor.lock().ok().map(|mut m| f(&mut m))
+}
+
+/// Redraws the open tab from what the page already has.
+fn monitor_render(app: &App, state: &Arc<State>) {
+    let lang = state.lang();
+    let tab = app.get_mon_tab();
+    monitor_cache(state, |m| {
+        let can_suspend = m.supports.as_ref().is_none_or(|s| s.suspend);
+        let can_manage = m.supports.as_ref().is_none_or(|s| s.service_control);
+        match tab.as_str() {
+            "live" => {
+                set_monitor_live(app, &live_charts(&m.samples, lang), &live_summary(&m.samples, lang));
+                app.set_mon_note("".into());
+            }
+            "processes" => {
+                if let Some(list) = &m.processes {
+                    set_monitor_processes(app, &processes_view(list, &m.filter, &m.suspended, lang), can_suspend);
+                }
+            }
+            "services" => {
+                if let Some(list) = &m.services {
+                    set_monitor_services(app, &services_view(list, &m.filter, lang), can_manage);
+                }
+            }
+            "connections" => {
+                if let Some(list) = &m.connections {
+                    set_monitor_lines(app, &connections_view(list, &m.filter, lang));
+                }
+            }
+            "events" => {
+                if let Some(list) = &m.events {
+                    set_monitor_lines(app, &events_view(list, &m.live_events, lang));
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Opens the page: takes the live-reading lease, then shows the open tab.
+fn monitor_page(app: &App, state: &Arc<State>) {
+    let shared = Arc::clone(state);
+    on_client(
+        app,
+        state,
+        |c| c.call::<MonitorStatus>("monitor.start", None),
+        move |app, _, status| {
+            monitor_cache(&shared, |m| {
+                m.active = true;
+                if m.hours == 0 {
+                    m.hours = 24;
+                }
+                m.supports = Some(status.supports.clone());
+                m.samples = status.live.clone();
+            });
+            let tab = app.get_mon_tab();
+            monitor_tab(app, &shared, tab.as_str());
+        },
+    );
+}
+
+/// Gives the lease back when the page is left, so sampling stops at once.
+fn monitor_leave(state: &Arc<State>) {
+    if monitor_cache(state, |m| std::mem::replace(&mut m.active, false)) != Some(true) {
+        return;
+    }
+    let state = Arc::clone(state);
+    thread::spawn(move || {
+        if let Ok(mut guard) = state.client.lock() {
+            if let Some(client) = guard.as_mut() {
+                let _ = client.call_raw("monitor.stop", None);
+            }
+        }
+    });
+}
+
+/// Renews the lease quietly (no busy state) while the page is open.
+fn monitor_renew(state: &Arc<State>) {
+    let state = Arc::clone(state);
+    thread::spawn(move || {
+        if let Ok(mut guard) = state.client.lock() {
+            if let Some(client) = guard.as_mut() {
+                let _ = client.call_raw("monitor.start", None);
+            }
+        }
+    });
+}
+
+fn monitor_tab(app: &App, state: &Arc<State>, tab: &str) {
+    app.set_mon_tab(tab.into());
+    app.set_mon_note("".into());
+    app.set_mon_inspect_text("".into());
+    let shared = Arc::clone(state);
+    match tab {
+        "live" => monitor_render(app, state),
+        "processes" => on_client(
+            app,
+            state,
+            |c| c.call::<Listing<ProcessRow>>("monitor.processes", None),
+            move |app, _, list| {
+                monitor_cache(&shared, |m| m.processes = Some(list));
+                monitor_render(app, &shared);
+            },
+        ),
+        "services" => on_client(
+            app,
+            state,
+            |c| c.call::<Listing<ServiceRow>>("monitor.services", None),
+            move |app, _, list| {
+                monitor_cache(&shared, |m| m.services = Some(list));
+                monitor_render(app, &shared);
+            },
+        ),
+        "connections" => on_client(
+            app,
+            state,
+            |c| c.call::<Listing<ConnectionRow>>("monitor.connections", None),
+            move |app, _, list| {
+                monitor_cache(&shared, |m| m.connections = Some(list));
+                monitor_render(app, &shared);
+            },
+        ),
+        "events" => on_client(
+            app,
+            state,
+            |c| c.call::<Listing<LogEntry>>("monitor.events", Some(json!({ "minutes": 60 }))),
+            move |app, _, list| {
+                monitor_cache(&shared, |m| m.events = Some(list));
+                monitor_render(app, &shared);
+            },
+        ),
+        "security" => on_client(
+            app,
+            state,
+            |c| c.call::<Listing<LogEntry>>("monitor.security_events", Some(json!({ "minutes": 24 * 60 }))),
+            move |app, lang, list| set_monitor_lines(app, &events_view(&list, &[], lang)),
+        ),
+        "history" => {
+            let hours = monitor_cache(state, |m| m.hours).filter(|h| *h > 0).unwrap_or(24);
+            on_client(
+                app,
+                state,
+                move |c| c.call::<MonitorHistory>("monitor.history", Some(json!({ "hours": hours }))),
+                move |app, lang, history| set_monitor_history(app, &history_charts(&history, lang), history.hours),
+            );
+        }
+        "log" => on_client(
+            app,
+            state,
+            |c| c.call::<SecurityLog>("monitor.security_log", Some(json!({ "limit": 300 }))),
+            move |app, lang, log| set_monitor_lines(app, &security_log_view(&log, lang)),
+        ),
+        _ => {}
+    }
+}
+
+/// Ends, suspends or resumes a listed process, or changes a service. The page asked for
+/// confirmation first; the service checks again that the process is the one that was listed.
+fn monitor_change(app: &App, state: &Arc<State>, kind: &str, pending: &str) {
+    let Some((action, target)) = pending.split_once(':') else { return };
+    let (method, params): (&'static str, serde_json::Value) = if kind == "process" {
+        let Ok(pid) = target.parse::<u32>() else { return };
+        let name = monitor_cache(state, |m| {
+            m.processes
+                .as_ref()
+                .and_then(|l| l.items.iter().find(|p| p.pid == pid).map(|p| p.name.clone()))
+        })
+        .flatten();
+        let Some(name) = name else { return };
+        if !matches!(action, "end" | "suspend" | "resume") {
+            return;
+        }
+        ("monitor.process_control", json!({ "pid": pid, "name": name, "action": action }))
+    } else {
+        match action {
+            "start" | "stop" | "restart" => ("monitor.service_control", json!({ "name": target, "action": action })),
+            "enable" | "disable" => ("monitor.service_startup", json!({ "name": target, "enabled": action == "enable" })),
+            _ => return,
+        }
+    };
+    let weak = app.as_weak();
+    let state = Arc::clone(state);
+    let lang = state.lang();
+    let (kind, action, target) = (kind.to_owned(), action.to_owned(), target.to_owned());
+    app.set_busy(true);
+    // Its own connection: a service change waits on the system's administrator prompt.
+    thread::spawn(move || {
+        let result = connect().and_then(|mut c| c.call_raw(method, Some(params)));
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            app.set_busy(false);
+            match result {
+                Ok(reply) => {
+                    app.set_notice("".into());
+                    monitor_cache(&state, |m| {
+                        if kind == "process" {
+                            if let Ok(pid) = target.parse::<u32>() {
+                                m.suspended.retain(|p| *p != pid);
+                                if action == "suspend" {
+                                    m.suspended.push(pid);
+                                }
+                            }
+                            m.processes = serde_json::from_value(reply).ok().or(m.processes.take());
+                        } else {
+                            m.services = serde_json::from_value(reply).ok().or(m.services.take());
+                        }
+                    });
+                    monitor_render(&app, &state);
+                }
+                Err(IpcError::Remote { code, message }) => {
+                    app.set_notice(monitor_error(&code, &message, lang).into());
+                    if code == "changed" || code == "not_found" {
+                        monitor_tab(&app, &state, &app.get_mon_tab());
+                    }
+                }
+                Err(error) => app.set_notice(error.to_string().into()),
+            }
+        });
+    });
+}
+
+fn monitor_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
+    match action {
+        "tab" => monitor_tab(app, state, arg),
+        "refresh" => monitor_tab(app, state, &app.get_mon_tab()),
+        "filter" => {
+            monitor_cache(state, |m| m.filter = arg.to_owned());
+            monitor_render(app, state);
+        }
+        "hours" => {
+            let hours = arg.parse::<u32>().unwrap_or(24);
+            monitor_cache(state, |m| m.hours = hours);
+            monitor_tab(app, state, "history");
+        }
+        "inspect" => {
+            let Ok(pid) = arg.parse::<u32>() else { return };
+            on_client(
+                app,
+                state,
+                move |c| c.call::<ProcessInspection>("monitor.inspect", Some(json!({ "pid": pid }))),
+                |app, lang, inspection| app.set_mon_inspect_text(inspection_text(&inspection, lang).into()),
+            );
+        }
+        "process" | "service" => monitor_change(app, state, action, arg),
+        _ => {}
+    }
+}
+
 /// Hands an https opt-out page to the system's browser.
 fn open_in_browser(url: &str) {
     if !qalaa_command::view::safe_to_open(url) {
@@ -807,6 +1089,37 @@ fn listen(app: &App, state: &Arc<State>) {
                         }
                     });
                 }
+                if event.name == "monitor.sample" {
+                    if let Ok(sample) = serde_json::from_value::<MonitorSample>(event.payload.clone()) {
+                        monitor_cache(&state, |m| {
+                            m.samples.push(sample);
+                            let extra = m.samples.len().saturating_sub(LIVE_SAMPLES);
+                            m.samples.drain(..extra);
+                        });
+                        let state = Arc::clone(&state);
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            if app.get_page() == "monitor" && app.get_mon_tab() == "live" {
+                                monitor_render(&app, &state);
+                            }
+                        });
+                    }
+                    continue;
+                }
+                if event.name == "monitor.event" {
+                    if let Ok(entry) = serde_json::from_value::<LogEntry>(event.payload.clone()) {
+                        monitor_cache(&state, |m| {
+                            m.live_events.insert(0, entry);
+                            m.live_events.truncate(200);
+                        });
+                        let state = Arc::clone(&state);
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            if app.get_page() == "monitor" && app.get_mon_tab() == "events" {
+                                monitor_render(&app, &state);
+                            }
+                        });
+                    }
+                    continue;
+                }
                 if event.name == "backup.progress" {
                     let progress = serde_json::from_value::<Option<BackupProgress>>(event.payload.clone())
                         .ok()
@@ -918,6 +1231,7 @@ fn main() -> Result<(), slint::PlatformError> {
         client: Arc::default(),
         home: Arc::default(),
         palette: Arc::default(),
+        monitor: Mutex::default(),
     });
 
     {
@@ -1120,7 +1434,11 @@ fn main() -> Result<(), slint::PlatformError> {
             // Hidden from screenshots and screen sharing where the system allows it.
             let protect = content_protected(page.as_str());
             app.window().with_winit_window(|w| w.set_content_protected(protect));
+            if page.as_str() != "monitor" {
+                monitor_leave(&state);
+            }
             match page.as_str() {
+                "monitor" => monitor_page(&app, &state),
                 "ports" => ports(&app, &state, "listeners.check", None),
                 "credentials" => credentials(&app, &state, "credentials.get".into(), None),
                 "behaviour" => {
@@ -1654,6 +1972,26 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // --- Monitor ------------------------------------------------------------------------
+    {
+        let (weak, state) = (app.as_weak(), Arc::clone(&state));
+        app.on_monitor_action(move |action, arg| {
+            if let Some(app) = weak.upgrade() {
+                monitor_action(&app, &state, action.as_str(), arg.as_str());
+            }
+        });
+    }
+    // The service stops live readings a minute after the last renewal.
+    let lease = slint::Timer::default();
+    {
+        let (weak, state) = (app.as_weak(), Arc::clone(&state));
+        lease.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(30), move || {
+            if weak.upgrade().is_some_and(|app| app.get_page() == "monitor") {
+                monitor_renew(&state);
+            }
+        });
+    }
+
     // --- Email --------------------------------------------------------------------------
     {
         let (weak, state) = (app.as_weak(), Arc::clone(&state));
@@ -1699,5 +2037,11 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     start(&app, &state);
+    // `--page monitor` opens on that page (used for measuring and for shortcuts).
+    if let Some(page) = std::env::args().skip_while(|a| a != "--page").nth(1) {
+        if app.get_connected() {
+            app.set_page(page.into());
+        }
+    }
     app.run()
 }

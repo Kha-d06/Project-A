@@ -1763,7 +1763,7 @@ async function renderPane() {
             if (inspected.has(p.pid)) { inspected.delete(p.pid); void renderPane(); return; }
             if (!p.path) { inspected.set(p.pid, { sha256: null, signature: { status: "unknown", signer: null, detail: m.noPath } }); void renderPane(); return; }
             inspected.set(p.pid, "loading"); void renderPane();
-            const result = await guard(() => api.explorerInspect(p.path!) as Promise<Inspection>);
+            const result = await guard(() => api.explorerInspect(p.pid) as Promise<Inspection>);
             if (result) inspected.set(p.pid, result); else inspected.delete(p.pid);
             void renderPane();
           } }, m.inspect),

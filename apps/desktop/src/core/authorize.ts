@@ -24,6 +24,10 @@ export const UNVERIFIED: Caller = Object.freeze({ verified: false });
 
 /** Always sensitive, whatever the parameters. */
 const ALWAYS = new Set([
+  // Ending or freezing a process, and changing a system service.
+  "monitor.process_control",
+  "monitor.service_control",
+  "monitor.service_startup",
   "quarantine.restore",
   "scan.exclude",
   "listeners.trust",

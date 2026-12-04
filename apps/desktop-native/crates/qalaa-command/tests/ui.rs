@@ -811,6 +811,84 @@ fn command_centre_interface() {
     assert_eq!(set_calls.borrow().last().map(|c| c.0.as_str()), Some("link"));
     app.window().set_size(slint::LogicalSize::new(1100.0, 2400.0));
 
+    // --- Monitor: native charts, processes with confirmation, services, logs.
+    let mon_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/monitor.json")).expect("monitor fixture");
+    let mon_sample: qalaa_ipc::MonitorSample = serde_json::from_value(mon_json["sample"].clone()).expect("sample");
+    let mon_status: qalaa_ipc::MonitorStatus = serde_json::from_value(mon_json["status"].clone()).expect("status");
+    use qalaa_command::monitor_view as mv;
+    app.set_page("monitor".into());
+    app.set_mon_tab("live".into());
+    qalaa_command::set_monitor_live(&app, &mv::live_charts(&[mon_sample.clone(), mon_sample], Lang::En), "Up 1 h 0 min");
+    assert!(!labelled(&app, "Processor: 13% · 2 cores").is_empty());
+    assert!(!labelled(&app, "Network: Down 100 B/s · up 50 B/s").is_empty());
+    assert!(
+        ElementHandle::find_by_element_type_name(&app, "Path").count() >= 4,
+        "charts are native paths"
+    );
+    // No network reading: "not available", and no line drawn at zero.
+    qalaa_command::set_monitor_live(&app, &mv::live_charts(&mon_status.live, Lang::En), "");
+    assert!(!labelled(&app, "Network: Not available").is_empty());
+    let mon_calls = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    {
+        let calls = Rc::clone(&mon_calls);
+        app.on_monitor_action(move |action, arg| calls.borrow_mut().push((action.to_string(), arg.to_string())));
+    }
+    labelled(&app, "Processes")[0].invoke_accessible_default_action();
+    app.set_mon_tab("processes".into());
+    let procs: qalaa_ipc::Listing<qalaa_ipc::ProcessRow> = serde_json::from_value(mon_json["processes"].clone()).expect("processes");
+    qalaa_command::set_monitor_processes(&app, &mv::processes_view(&procs, "", &[], Lang::En), true);
+    // System processes have no End or Suspend button.
+    assert!(labelled(&app, "End: systemd 1").is_empty());
+    assert!(labelled(&app, "End: gnome-shell 600").is_empty());
+    labelled(&app, "Details: editor 500")[0].invoke_accessible_default_action();
+    // Ending is confirmed first; Cancel leaves the process alone.
+    labelled(&app, "End: editor 500")[0].invoke_accessible_default_action();
+    let end_question = "End editor (PID 500)? Anything unsaved in it is lost.";
+    assert!(!labelled(&app, end_question).is_empty());
+    assert!(mon_calls.borrow().iter().all(|(a, _)| a != "process"), "not before confirming");
+    labelled(&app, "Cancel")[0].invoke_accessible_default_action();
+    assert!(labelled(&app, end_question).is_empty());
+    labelled(&app, "Suspend: editor 500")[0].invoke_accessible_default_action();
+    labelled(&app, "Confirm: Suspend editor (PID 500)? It stops running until you resume it.")[0].invoke_accessible_default_action();
+    // Services: stopping is confirmed, starting at boot is not destructive.
+    labelled(&app, "Services")[0].invoke_accessible_default_action();
+    app.set_mon_tab("services".into());
+    let services: qalaa_ipc::Listing<qalaa_ipc::ServiceRow> = serde_json::from_value(mon_json["services"].clone()).expect("services");
+    qalaa_command::set_monitor_services(&app, &mv::services_view(&services, "", Lang::En), true);
+    labelled(&app, "Stop: ssh.service")[0].invoke_accessible_default_action();
+    labelled(
+        &app,
+        "Confirm: Stop ssh.service? Programs that depend on it may stop working until it runs again.",
+    )[0]
+    .invoke_accessible_default_action();
+    // Where Qalaa can't manage services, no buttons are offered.
+    qalaa_command::set_monitor_services(&app, &mv::services_view(&services, "", Lang::En), false);
+    assert!(labelled(&app, "Stop: ssh.service").is_empty());
+    // A list the system refused says so instead of looking empty.
+    app.set_mon_tab("connections".into());
+    let refused: qalaa_ipc::Listing<qalaa_ipc::ConnectionRow> =
+        serde_json::from_value(mon_json["unavailable"].clone()).expect("unavailable");
+    qalaa_command::set_monitor_lines(&app, &mv::connections_view(&refused, "", Lang::En));
+    assert!(!labelled(
+        &app,
+        "This system didn't provide the list. It may need administrator rights, or it isn't supported here."
+    )
+    .is_empty());
+    app.set_mon_tab("history".into());
+    labelled(&app, "Last 7 days")[0].invoke_accessible_default_action();
+    assert_eq!(
+        *mon_calls.borrow(),
+        vec![
+            ("tab".to_owned(), "processes".to_owned()),
+            ("inspect".to_owned(), "500".to_owned()),
+            ("process".to_owned(), "suspend:500".to_owned()),
+            ("tab".to_owned(), "services".to_owned()),
+            ("service".to_owned(), "stop:ssh.service".to_owned()),
+            ("hours".to_owned(), "168".to_owned()),
+        ]
+    );
+
     // --- About carries the Slint credit the royalty-free licence requires.
     app.set_page("about".into());
     assert!(ElementHandle::find_by_element_type_name(&app, "AboutSlint").count() >= 1);
@@ -828,6 +906,7 @@ fn command_centre_interface() {
     assert!(!labelled(&arabic, "الحجر").is_empty());
     assert!(!labelled(&arabic, "الشبكة المنزلية").is_empty());
     assert!(!labelled(&arabic, "الإعدادات").is_empty());
+    assert!(!labelled(&arabic, "المراقبة").is_empty());
     arabic.set_page("settings".into());
     assert!(!labelled(&arabic, "اللغة").is_empty(), "combo box labelled");
     assert!(!labelled(&arabic, "المظهر").is_empty(), "combo box labelled");

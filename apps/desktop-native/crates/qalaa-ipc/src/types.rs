@@ -1053,3 +1053,208 @@ pub struct RestoreSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_to: Option<String>,
 }
+
+// --- Monitor and process explorer (core/monitor-service.ts) -----------------------------
+
+/// One live reading (`monitor.sample` events, `monitor.get` live). Mirrors engine/monitor.ts
+/// `Snapshot`. A value the system doesn't give is `None`, never 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorSample {
+    pub at: String,
+    pub cpu: CpuReading,
+    pub memory: MemoryReading,
+    pub swap: Option<MemoryReading>,
+    pub disk: Option<DiskReading>,
+    pub network: Option<NetworkReading>,
+    pub gpus: Vec<GpuReading>,
+    pub load: Option<Vec<f64>>,
+    pub uptime_seconds: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuReading {
+    /// Percent, all cores.
+    pub total: f64,
+    pub cores: Vec<f64>,
+    pub speed_mhz: Vec<f64>,
+    pub model: String,
+    pub temperature: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryReading {
+    pub total: f64,
+    pub used: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskReading {
+    pub read_per_sec: f64,
+    pub write_per_sec: f64,
+    pub iops: f64,
+    pub used: Option<f64>,
+    pub size: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkReading {
+    pub rx_per_sec: f64,
+    pub tx_per_sec: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuReading {
+    pub name: String,
+    pub utilization: Option<f64>,
+    pub memory_used: Option<f64>,
+    pub memory_total: Option<f64>,
+    pub temperature: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorSupports {
+    pub suspend: bool,
+    pub service_control: bool,
+    pub service_startup: bool,
+    pub live_log: bool,
+}
+
+/// `monitor.get`, `monitor.start`, `monitor.stop`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorStatus {
+    pub platform: String,
+    pub sampling: bool,
+    pub live: Vec<MonitorSample>,
+    pub history_available: bool,
+    pub supports: MonitorSupports,
+}
+
+/// A list the system may refuse: `available: false` is not the same as empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listing<T> {
+    pub available: bool,
+    pub items: Vec<T>,
+    pub checked_at: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// One minute-average point (`monitor.history`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryPoint {
+    pub at: String,
+    pub cpu: f64,
+    pub memory: f64,
+    pub rx: f64,
+    pub tx: f64,
+    pub read: f64,
+    pub write: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MonitorHistory {
+    pub available: bool,
+    pub hours: u32,
+    pub points: Vec<HistoryPoint>,
+}
+
+/// Qalaa's own security log entry (`monitor.security_log`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecurityLogEntry {
+    pub at: String,
+    pub kind: String,
+    /// info, warning or alert.
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecurityLog {
+    pub available: bool,
+    pub events: Vec<SecurityLogEntry>,
+}
+
+/// A process (`monitor.processes`). `protected`: part of the system or Qalaa, no actions offered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessRow {
+    pub pid: u32,
+    pub ppid: Option<u32>,
+    pub name: String,
+    pub path: Option<String>,
+    pub command_line: Option<String>,
+    pub user: Option<String>,
+    pub threads: Option<u32>,
+    pub handles: Option<u32>,
+    pub memory_bytes: Option<f64>,
+    pub state: Option<String>,
+    pub protected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignatureInfo {
+    /// signed, unsigned, invalid, package or unknown.
+    pub status: String,
+    pub signer: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// `monitor.inspect`: a listed process's program file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessInspection {
+    pub pid: u32,
+    pub path: String,
+    pub sha256: Option<String>,
+    pub signature: SignatureInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionRow {
+    /// tcp or udp.
+    pub protocol: String,
+    pub local: String,
+    pub remote: Option<String>,
+    pub state: String,
+    pub process: Option<String>,
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceRow {
+    pub name: String,
+    pub description: String,
+    /// running, stopped, failed or other.
+    pub state: String,
+    pub startup: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceDetails {
+    pub name: String,
+    pub description: Option<String>,
+    pub account: Option<String>,
+    pub command: Option<String>,
+    pub startup: Option<String>,
+    pub depends_on: Vec<String>,
+    pub required_by: Vec<String>,
+}
+
+/// A system log entry (`monitor.events`, `monitor.security_events`, `monitor.event`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub at: String,
+    /// error, warning or info.
+    pub level: String,
+    pub source: String,
+    pub message: String,
+    pub security: bool,
+}

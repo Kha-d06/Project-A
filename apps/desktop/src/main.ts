@@ -50,7 +50,6 @@ import * as privacyBlock from "./engine/privacy-block";
 import * as utilities from "./engine/utilities";
 import { posture } from "./engine/posture";
 import { IntegrityMonitor } from "./engine/integrity";
-import { Telemetry } from "./engine/telemetry";
 import * as reports from "./engine/reports";
 import { buildReport } from "./engine/report-data";
 import { Quarantine } from "./engine/quarantine";
@@ -68,7 +67,8 @@ import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { ClipboardService, POLL_MS } from "./core/clipboard-service";
 import { systemClipboard } from "./engine/clipboard";
 import type { BrowsingService } from "./core/browsing-service";
-import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService } from "./core/feature-services";
+import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService, createMonitorService } from "./core/feature-services";
+import type { MonitorService } from "./core/monitor-service";
 import type { AccountService } from "./core/account-service";
 import type { BackupService } from "./core/backup-service";
 import type { ScheduleService } from "./core/schedule-service";
@@ -152,15 +152,10 @@ let verifiedUpdate: string | null = null;
 const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
 // Executable scan results, reused while the file is unchanged (path → size+mtime).
 const programCache = new Map<string, { stamp: string; verdict: ScanResult["verdict"]; title: string | null }>();
-// System monitor: sampled only while its screen is open.
-const MONITOR_MS = 2000;
-const MONITOR_HISTORY = 90;
-let monitorSampler: monitor.Sampler | null = null;
-let monitorTimer: NodeJS.Timeout | null = null;
-let monitorHistory: monitor.Snapshot[] = [];
-let stopJournal: (() => void) | null = null;
-let monitorTicks = 0;
-let telemetry: Telemetry | null = null;
+// System monitor, process explorer and local history: core/monitor-service.ts.
+let monitorService: MonitorService | null = null;
+/** Renews the live-reading lease while the classic Monitor screen is open. */
+let monitorLease: NodeJS.Timeout | null = null;
 let integrity: IntegrityMonitor;
 let lastPosture: Awaited<ReturnType<typeof posture>> | null = null;
 let removable: RemovableWatcher | null = null;
@@ -185,35 +180,7 @@ const silent = () => isSilent(settings.silentUntil);
 
 /** Writes to the local security event log (best effort). */
 function logEvent(kind: string, level: "info" | "warning" | "alert", message: string) {
-  try {
-    telemetry?.log(kind, level, message);
-  } catch {
-    // the log must never break the action it records
-  }
-}
-
-/** One reading a minute into the local history, independent of the Monitor screen. */
-function startTelemetry() {
-  const sampler = new monitor.Sampler();
-  const tick = async () => {
-    const s = await sampler.sample(false).catch(() => null);
-    if (!s || !telemetry) return;
-    try {
-      telemetry.record({
-        cpu: s.cpu.total,
-        memory: s.memory.total ? (s.memory.used / s.memory.total) * 100 : 0,
-        rx: s.network?.rxPerSec ?? 0,
-        tx: s.network?.txPerSec ?? 0,
-        read: s.disk?.readPerSec ?? 0,
-        write: s.disk?.writePerSec ?? 0,
-      });
-    } catch {
-      // disk full or database busy: skip this minute
-    }
-  };
-  void tick();
-  setInterval(() => void tick(), 60_000).unref();
-  setInterval(() => telemetry?.prune(), 6 * 3600_000).unref();
+  monitorService?.log(kind, level, message);
 }
 
 async function postureCheck() {
@@ -252,27 +219,19 @@ async function saveExport(defaultName: string, format: "json" | "csv" | "html" |
 }
 
 function startMonitor() {
-  if (monitorTimer) return monitorHistory;
-  monitorSampler ??= new monitor.Sampler();
-  const tick = async () => {
-    // GPU tools are slower to ask; every other sample is enough.
-    const snapshot = await monitorSampler!.sample(monitorTicks++ % 2 === 0).catch(() => null);
-    if (!snapshot) return;
-    if (!snapshot.gpus.length && monitorHistory.length) snapshot.gpus = monitorHistory[monitorHistory.length - 1]!.gpus;
-    monitorHistory = [...monitorHistory, snapshot].slice(-MONITOR_HISTORY);
-    send("monitor-sample", snapshot);
-  };
-  void tick();
-  monitorTimer = setInterval(() => void tick(), MONITOR_MS);
-  stopJournal = monitor.followJournal((event) => send("monitor-event", event));
-  return monitorHistory;
+  const service = monitorService;
+  if (!service) return [];
+  if (!monitorLease) {
+    monitorLease = setInterval(() => service.start(), 30_000);
+    monitorLease.unref();
+  }
+  return service.start().live;
 }
 
 function stopMonitor() {
-  if (monitorTimer) clearInterval(monitorTimer);
-  monitorTimer = null;
-  stopJournal?.();
-  stopJournal = null;
+  if (monitorLease) clearInterval(monitorLease);
+  monitorLease = null;
+  monitorService?.stop();
 }
 const vpnFile = () => join(dataDir(), `${vpn.CONNECTION_NAME}.conf`);
 
@@ -1197,6 +1156,9 @@ const electronHost: CoreHost = {
   get updates() {
     return updateService;
   },
+  get monitor() {
+    return monitorService ?? undefined;
+  },
   get backups() {
     return backupService;
   },
@@ -1470,16 +1432,16 @@ function registerIpc() {
   ipcMain.handle("history-check", (_event, days: unknown) => historyCheck(Math.min(90, Math.max(1, Number(days) || 30))));
   ipcMain.handle("history-last", async () => (await browsingService.status()).history);
   // Process explorer
-  ipcMain.handle("explorer-list", () => explorer.processDetails());
-  ipcMain.handle("explorer-inspect", async (_event, path: unknown) => {
-    const file = String(path);
-    const [sha256, sig] = await Promise.all([explorer.sha256File(file).catch(() => null), explorer.signature(file)]);
-    return { sha256, signature: sig };
-  });
+  // Process explorer: the same checks as monitor.processes/inspect/process_control.
+  const monitorOrFail = () => {
+    if (!monitorService) throw new Error("The system monitor isn't available.");
+    return monitorService;
+  };
+  const listed = <T,>(listing: { available: boolean; items: T[] }) => (listing.available ? listing.items : null);
+  ipcMain.handle("explorer-list", async () => listed(await monitorOrFail().processes()));
+  ipcMain.handle("explorer-inspect", async (_event, pid: unknown) => monitorOrFail().inspect({ pid }));
   ipcMain.handle("explorer-control", async (_event, pid: unknown, action: unknown, name: unknown) => {
-    if (action !== "end" && action !== "suspend" && action !== "resume") throw new Error("Unknown action.");
-    await explorer.controlProcess(Number(pid), action);
-    logEvent("process", "warning", `${action === "end" ? "Ended" : action === "suspend" ? "Suspended" : "Resumed"} ${String(name).slice(0, 80)} (PID ${Number(pid)})`);
+    await monitorOrFail().processControl({ pid, action, name });
     return true;
   });
   ipcMain.handle("reveal-path", (_event, path: unknown) => shell.showItemInFolder(String(path)));
@@ -1549,8 +1511,8 @@ function registerIpc() {
     return integrity.setPaths([...integrity.state.paths, ...result.filePaths]);
   });
   ipcMain.handle("integrity-reset", () => integrity.rebaseline());
-  ipcMain.handle("telemetry-history", (_event, hours: unknown) => telemetry?.history(Math.min(168, Math.max(1, Number(hours) || 24))) ?? []);
-  ipcMain.handle("security-log", () => telemetry?.events(300) ?? []);
+  ipcMain.handle("telemetry-history", (_event, hours: unknown) => monitorService?.history({ hours }).points ?? []);
+  ipcMain.handle("security-log", () => monitorService?.securityLog({ limit: 300 }).events ?? []);
   ipcMain.handle("report", async (_event, kind: unknown, format: unknown) => {
     if (kind !== "inventory" && kind !== "security" && kind !== "performance") throw new Error("Unknown report.");
     if (format !== "json" && format !== "csv" && format !== "html" && format !== "pdf") throw new Error("Unknown format.");
@@ -1558,9 +1520,9 @@ function registerIpc() {
       posture: lastPosture ?? (await postureCheck()),
       integrity: integrity.state,
       security: await securityCheck(),
-      sampler: monitorSampler ?? new monitor.Sampler(),
-      history: telemetry?.history(24) ?? [],
-      events: telemetry?.events(100) ?? [],
+      sampler: new monitor.Sampler(),
+      history: monitorService?.history({ hours: 24 }).points ?? [],
+      events: monitorService?.securityLog({ limit: 100 }).events ?? [],
     });
     const content = reports.render(report, format === "pdf" ? "html" : format);
     const saved = await saveExport(`qalaa-${kind}-${new Date().toISOString().slice(0, 10)}`, format, content);
@@ -1569,25 +1531,20 @@ function registerIpc() {
   });
   ipcMain.handle("monitor-start", () => startMonitor());
   ipcMain.handle("monitor-stop", () => stopMonitor());
-  ipcMain.handle("monitor-connections", () => monitor.connections());
-  ipcMain.handle("monitor-services", () => monitor.services());
-  ipcMain.handle("monitor-events", (_event, minutes: unknown) => monitor.recentEvents(Math.min(24 * 60, Math.max(5, Number(minutes) || 60))));
-  ipcMain.handle("monitor-service-details", (_event, name: unknown) => monitor.serviceDetails(String(name)));
-  ipcMain.handle("monitor-service-startup", async (_event, name: unknown, enabled: unknown) => {
-    await monitor.setServiceStartup(String(name), Boolean(enabled));
-    logEvent("service", "warning", `${Boolean(enabled) ? "Enabled" : "Disabled"} service ${String(name)}`);
-    return monitor.services();
+  ipcMain.handle("monitor-connections", async () => listed(await monitorOrFail().connections()));
+  ipcMain.handle("monitor-services", async () => listed(await monitorOrFail().services()));
+  ipcMain.handle("monitor-events", async (_event, minutes: unknown) => listed(await monitorOrFail().events({ minutes })));
+  ipcMain.handle("monitor-service-details", (_event, name: unknown) => monitorOrFail().serviceDetails({ name }).catch(() => null));
+  ipcMain.handle("monitor-service-startup", async (_event, name: unknown, enabled: unknown) => listed(await monitorOrFail().serviceStartup({ name, enabled: Boolean(enabled) })));
+  ipcMain.handle("monitor-security-events", async (_event, minutes: unknown) => {
+    const listing = await monitorOrFail().securityEvents({ minutes });
+    return { events: listed(listing), note: listing.note ?? null };
   });
-  ipcMain.handle("monitor-security-events", (_event, minutes: unknown) => monitor.securityEvents(Math.min(7 * 24 * 60, Math.max(5, Number(minutes) || 24 * 60))));
   ipcMain.handle("monitor-events-export", async (_event, events: unknown, format: unknown) => {
     if (format !== "csv" && format !== "json" || !Array.isArray(events)) throw new Error("Unknown format.");
     return saveExport(`qalaa-events-${new Date().toISOString().slice(0, 10)}`, format, monitor.exportEvents((events as monitor.LogEvent[]).slice(0, 10_000), format));
   });
-  ipcMain.handle("monitor-service-control", async (_event, name: unknown, action: unknown) => {
-    if (action !== "start" && action !== "stop" && action !== "restart") throw new Error("Unknown action.");
-    await monitor.controlService(String(name), action);
-    return monitor.services();
-  });
+  ipcMain.handle("monitor-service-control", async (_event, name: unknown, action: unknown) => listed(await monitorOrFail().serviceControl({ name, action })));
   ipcMain.handle("vpn-status", () => vpnStatus());
   ipcMain.handle("vpn-setup", () => vpnSetup());
   ipcMain.handle("vpn-connect", async () => {
@@ -1734,7 +1691,10 @@ async function start() {
 
   // Nothing the page asks for (camera, notifications from web content, etc.) is granted.
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  telemetry = await Telemetry.open(join(dir, "telemetry.db")).catch(() => null);
+  monitorService = await createMonitorService({ platform: process.platform, dataDir: dir }, (event, payload) => {
+    coreEmit(event, payload);
+    send(event === "monitor.sample" ? "monitor-sample" : "monitor-event", payload);
+  });
   integrity = new IntegrityMonitor(join(dir, "integrity.json"), (changes) => {
     for (const change of changes) logEvent("integrity", "alert", `${change.kind}: ${change.path}`);
     notify(
@@ -1804,7 +1764,6 @@ async function start() {
   await adoptLegacyMailPassword();
   mailService.applyWatch();
   integrity.start();
-  startTelemetry();
   registerIpc();
   createWindow();
   createTray();

@@ -60,7 +60,7 @@ claim didn't hold up).
 
 **Open, no external dependency** (next):
 - Device timing for the Argon2id parameters.
-- The desktop `npm audit` gate (see QA-28).
+- The desktop `npm audit` gate (see QA-28 and QA-30).
 
 Related specifications: [update signing](update-signing.md), [vault cryptography](vault-crypto.md),
 [security notes](security.md) (per-feature design, including URL-checking privacy).
@@ -428,6 +428,12 @@ Severity follows impact × exploitability for this product's users. "Confidence"
 - **Fix:** the fixed versions (7.1.0 to 7.1.2) were published 28–29 Nov 2026. Under the rule that dependencies are at least two weeks old, they can be pinned (with an npm `overrides` entry) from about 12 Dec 2026.
 - **Until then:** the desktop CI job's audit step fails, and the steps after it (Linux packaging) are skipped. The gate was not weakened.
 - **Exposure meanwhile:** the Windows release build runs electron-builder with Qalaa's own configuration, not with input from users.
+
+**QA-30 · Desktop `npm audit --audit-level=high` gate also fails on tar: High · Open (waiting on the dependency age rule)**
+- **What:** about 20 node-tar advisories (high), among them GHSA-p96f-8xj2-g85p, GHSA-mpg7-vg3p-wc3m and GHSA-hqgx-p3r3-2cfg: symlink and PAX-header handling that lets a crafted archive write outside the extraction folder. Installed: tar 7.5.23.
+- **Where it comes in:** electron-builder 26.18.1 → app-builder-lib (`tar ^7.5.7`) and @electron/rebuild → node-gyp. Build-time dev dependencies only; `npm audit --omit=dev` reports 0 vulnerabilities for what ships. electron-builder unpacks archives it downloads itself (Electron, tool binaries, checked against their checksums), not archives from users.
+- **Fix:** every advisory is fixed only in tar 8.0.2 or later (the 7.x line has no fix; 7.5.24 closes one advisory). 8.0.2 was published 28 Nov 2026, so under the two-week rule it can be pinned from 12 Dec 2026. It is a major version above app-builder-lib's range, so the `overrides` entry needs a packaging run (AppImage, .deb, Windows installer) before it is accepted.
+- **Until then:** same as QA-28: the desktop job's audit step fails and the Linux packaging step after it is skipped. The gate was not weakened. Removing the Electron shell (planned once native parity is reached) removes electron-builder and both findings with it.
 
 ### Checked and sound (no change needed)
 

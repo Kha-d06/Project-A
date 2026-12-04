@@ -8,6 +8,7 @@ mod generated {
 }
 pub use generated::*;
 
+pub mod monitor_view;
 pub mod strings;
 pub mod view;
 
@@ -204,6 +205,7 @@ pub fn labels(lang: Lang) -> Labels {
         brw_extensions: s("brw.extensions"),
         brw_check_extensions: s("brw.check_extensions"),
         settings: s("nav.settings"),
+        monitor: s("nav.monitor"),
     }
 }
 
@@ -351,6 +353,7 @@ pub fn set_language(app: &App, lang: Lang) {
     app.set_clip_clear_label(t(lang, "clip.clear").into());
     app.set_labels(labels(lang));
     set_settings_language(app, lang);
+    app.set_mon_labels(monitor_labels(lang));
     app.set_rtl(lang.rtl());
 }
 
@@ -753,4 +756,122 @@ pub fn set_browsing(app: &App, view: &BrowsingPageView) {
         })
         .collect();
     app.set_brw_ext_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
+pub fn monitor_labels(lang: Lang) -> MonitorLabels {
+    let s = |key: &str| SharedString::from(t(lang, key));
+    MonitorLabels {
+        title: s("mon.title"),
+        intro: s("mon.intro"),
+        live: s("mon.tab.live"),
+        processes: s("mon.tab.processes"),
+        services: s("mon.tab.services"),
+        connections: s("mon.tab.connections"),
+        events: s("mon.tab.events"),
+        security: s("mon.tab.security"),
+        history: s("mon.tab.history"),
+        log: s("mon.tab.log"),
+        filter: s("mon.filter"),
+        refresh: s("mon.refresh"),
+        end: s("mon.end"),
+        suspend: s("mon.suspend"),
+        resume: s("mon.resume"),
+        details: s("mon.details"),
+        confirm: s("mon.confirm"),
+        cancel: s("mon.cancel"),
+        protected: s("mon.protected"),
+        protected_note: s("mon.protected_note"),
+        start: s("mon.start"),
+        stop: s("mon.stop"),
+        restart: s("mon.restart"),
+        enable: s("mon.enable"),
+        disable: s("mon.disable"),
+        admin_note: s("mon.admin_note"),
+        hist_1: s("mon.hist.1"),
+        hist_24: s("mon.hist.24"),
+        hist_168: s("mon.hist.168"),
+        legend_disk: s("mon.legend_disk"),
+        legend_net: s("mon.legend_net"),
+    }
+}
+
+fn chart_rows(charts: &[monitor_view::ChartView]) -> ModelRc<ChartRow> {
+    let rows: Vec<ChartRow> = charts
+        .iter()
+        .map(|c| ChartRow {
+            title: c.title.clone().into(),
+            value: c.value.clone().into(),
+            path: c.path.clone().into(),
+            path2: c.path2.clone().into(),
+            available: c.available,
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
+/// The live charts and the line under them.
+pub fn set_monitor_live(app: &App, charts: &[monitor_view::ChartView], summary: &str) {
+    app.set_mon_charts(chart_rows(charts));
+    app.set_mon_summary(summary.into());
+}
+
+pub fn set_monitor_history(app: &App, view: &monitor_view::ListView<monitor_view::ChartView>, hours: u32) {
+    app.set_mon_hist(chart_rows(&view.rows));
+    app.set_mon_hours(i32::try_from(hours).unwrap_or(24));
+    app.set_mon_note(view.note.clone().into());
+}
+
+pub fn set_monitor_processes(app: &App, view: &monitor_view::ListView<monitor_view::ProcessView>, can_suspend: bool) {
+    let rows: Vec<ProcRow> = view
+        .rows
+        .iter()
+        .map(|p| ProcRow {
+            pid: i32::try_from(p.pid).unwrap_or(i32::MAX),
+            name: p.name.clone().into(),
+            detail: p.detail.clone().into(),
+            protected: p.protected,
+            can_inspect: p.can_inspect,
+            confirm_end: p.confirm_end.clone().into(),
+            confirm_suspend: p.confirm_suspend.clone().into(),
+            confirm_resume: p.confirm_resume.clone().into(),
+            suspended: p.suspended,
+        })
+        .collect();
+    app.set_mon_procs(ModelRc::from(Rc::new(VecModel::from(rows))));
+    app.set_mon_can_suspend(can_suspend);
+    app.set_mon_note(view.note.clone().into());
+}
+
+pub fn set_monitor_services(app: &App, view: &monitor_view::ListView<monitor_view::ServiceView>, can_manage: bool) {
+    let rows: Vec<SvcRow> = view
+        .rows
+        .iter()
+        .map(|s| SvcRow {
+            name: s.name.clone().into(),
+            detail: s.detail.clone().into(),
+            running: s.running,
+            enabled: s.enabled,
+            confirm_stop: s.confirm_stop.clone().into(),
+            confirm_restart: s.confirm_restart.clone().into(),
+            confirm_disable: s.confirm_disable.clone().into(),
+        })
+        .collect();
+    app.set_mon_services(ModelRc::from(Rc::new(VecModel::from(rows))));
+    app.set_mon_can_manage(can_manage);
+    app.set_mon_note(view.note.clone().into());
+}
+
+/// Connections, system log, security events or the Qalaa log.
+pub fn set_monitor_lines(app: &App, view: &monitor_view::ListView<monitor_view::LineView>) {
+    let rows: Vec<FindingRow> = view
+        .rows
+        .iter()
+        .map(|l| FindingRow {
+            title: l.title.clone().into(),
+            detail: l.detail.clone().into(),
+            severity: l.severity.clone().into(),
+        })
+        .collect();
+    app.set_mon_lines(ModelRc::from(Rc::new(VecModel::from(rows))));
+    app.set_mon_note(view.note.clone().into());
 }

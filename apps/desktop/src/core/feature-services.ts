@@ -35,6 +35,10 @@ import { SettingsService } from "./settings-service";
 import { type Updater, UpdateService } from "./update-service";
 import { createBackup, pruneBackups, readBackup } from "../engine/backup";
 import { register, saveAccount, unlinkSelf } from "../engine/account";
+import * as monitorEngine from "../engine/monitor";
+import * as explorerEngine from "../engine/explorer";
+import { Telemetry } from "../engine/telemetry";
+import { MonitorService } from "./monitor-service";
 
 /** A command run with administrator rights (pkexec on Linux). */
 export type Elevate = (command: { command: string; args: string[] }) => Promise<void>;
@@ -224,4 +228,43 @@ export function createScheduleService(
     backup: () => host.backups.run(),
     emit: host.emit,
   });
+}
+
+/**
+ * The system monitor and process explorer over the existing engines, with the
+ * local history in telemetry.db. One reading a minute is recorded from the
+ * start; live readings only while a client holds a lease.
+ */
+export async function createMonitorService(
+  env: Pick<FeatureEnv, "platform" | "dataDir">,
+  emit: (event: "monitor.sample" | "monitor.event", payload: unknown) => void,
+): Promise<MonitorService> {
+  const p = env.platform;
+  const telemetry = await Telemetry.open(join(env.dataDir, "telemetry.db")).catch(() => null);
+  const live = new monitorEngine.Sampler(p);
+  const service = new MonitorService({
+    platform: p,
+    telemetry,
+    selfPids: [process.pid, process.ppid],
+    emit,
+    engine: {
+      sample: (withGpu) => live.sample(withGpu),
+      connections: () => monitorEngine.connections(p),
+      services: () => monitorEngine.services(p),
+      serviceDetails: (name) => monitorEngine.serviceDetails(name, p),
+      controlService: (name, action) => monitorEngine.controlService(name, action, p),
+      setServiceStartup: (name, enabled) => monitorEngine.setServiceStartup(name, enabled, p),
+      recentEvents: (minutes) => monitorEngine.recentEvents(minutes, p),
+      securityEvents: (minutes) => monitorEngine.securityEvents(minutes, p),
+      followJournal: (onEvent) => (p === "linux" ? monitorEngine.followJournal(onEvent) : () => undefined),
+      processes: () => explorerEngine.processDetails(p),
+      sha256: (path) => explorerEngine.sha256File(path),
+      signature: (path) => explorerEngine.signature(path, p),
+      controlProcess: (pid, action) => explorerEngine.controlProcess(pid, action, p),
+    },
+  });
+  // Its own sampler: the minute recorder's deltas must not be shortened by the live one.
+  const recorder = new monitorEngine.Sampler(p);
+  service.startRecording((withGpu) => recorder.sample(withGpu));
+  return service;
 }

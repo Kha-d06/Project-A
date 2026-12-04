@@ -1,0 +1,282 @@
+{
+  "status": {
+    "platform": "linux",
+    "sampling": false,
+    "live": [
+      {
+        "at": "2026-12-04T10:00:00.000Z",
+        "cpu": {
+          "total": 12.5,
+          "cores": [
+            10,
+            15
+          ],
+          "speedMhz": [
+            2400,
+            2400
+          ],
+          "model": "Test CPU",
+          "temperature": null
+        },
+        "memory": {
+          "total": 8000000000,
+          "used": 2000000000
+        },
+        "swap": null,
+        "disk": {
+          "readPerSec": 1024,
+          "writePerSec": 2048,
+          "iops": 3,
+          "used": 50000000000,
+          "size": 100000000000
+        },
+        "network": null,
+        "gpus": [],
+        "load": [
+          0.5,
+          0.4,
+          0.3
+        ],
+        "uptimeSeconds": 3600
+      }
+    ],
+    "historyAvailable": true,
+    "supports": {
+      "suspend": true,
+      "serviceControl": true,
+      "serviceStartup": true,
+      "liveLog": true
+    }
+  },
+  "sample": {
+    "at": "2026-12-04T10:00:00.000Z",
+    "cpu": {
+      "total": 12.5,
+      "cores": [
+        10,
+        15
+      ],
+      "speedMhz": [
+        2400,
+        2400
+      ],
+      "model": "Test CPU",
+      "temperature": null
+    },
+    "memory": {
+      "total": 8000000000,
+      "used": 2000000000
+    },
+    "swap": {
+      "total": 2000000000,
+      "used": 0
+    },
+    "disk": {
+      "readPerSec": 1024,
+      "writePerSec": 2048,
+      "iops": 3,
+      "used": 50000000000,
+      "size": 100000000000
+    },
+    "network": {
+      "rxPerSec": 100,
+      "txPerSec": 50
+    },
+    "gpus": [
+      {
+        "name": "GPU",
+        "utilization": null,
+        "memoryUsed": 512,
+        "memoryTotal": 4096,
+        "temperature": 55
+      }
+    ],
+    "load": [
+      0.5,
+      0.4,
+      0.3
+    ],
+    "uptimeSeconds": 3600
+  },
+  "history": {
+    "available": true,
+    "hours": 24,
+    "points": [
+      {
+        "at": "2026-12-04T09:00:00.000Z",
+        "cpu": 10.5,
+        "memory": 25,
+        "rx": 100,
+        "tx": 50,
+        "read": 1024,
+        "write": 2048
+      }
+    ]
+  },
+  "securityLog": {
+    "available": true,
+    "events": [
+      {
+        "at": "2026-12-04T10:00:00.000Z",
+        "kind": "process",
+        "level": "warning",
+        "message": "Ended editor (PID 500)"
+      }
+    ]
+  },
+  "processes": {
+    "available": true,
+    "items": [
+      {
+        "pid": 1,
+        "ppid": 0,
+        "name": "systemd",
+        "path": "/usr/bin/systemd",
+        "commandLine": "/usr/bin/systemd",
+        "user": "root",
+        "threads": 4,
+        "handles": null,
+        "memoryBytes": 10000000,
+        "state": "S",
+        "protected": true
+      },
+      {
+        "pid": 2,
+        "ppid": 0,
+        "name": "kthreadd",
+        "path": null,
+        "commandLine": "/usr/bin/kthreadd",
+        "user": "person",
+        "threads": 4,
+        "handles": null,
+        "memoryBytes": 10000000,
+        "state": "S",
+        "protected": true
+      },
+      {
+        "pid": 40,
+        "ppid": 2,
+        "name": "kworker/0:1",
+        "path": null,
+        "commandLine": "/usr/bin/kworker/0:1",
+        "user": "person",
+        "threads": 4,
+        "handles": null,
+        "memoryBytes": 10000000,
+        "state": "S",
+        "protected": true
+      },
+      {
+        "pid": 500,
+        "ppid": 1,
+        "name": "editor",
+        "path": "/usr/bin/editor",
+        "commandLine": "/usr/bin/editor",
+        "user": "person",
+        "threads": 4,
+        "handles": null,
+        "memoryBytes": 10000000,
+        "state": "S",
+        "protected": false
+      },
+      {
+        "pid": 600,
+        "ppid": 1,
+        "name": "gnome-shell",
+        "path": "/usr/bin/gnome-shell",
+        "commandLine": "/usr/bin/gnome-shell",
+        "user": "person",
+        "threads": 4,
+        "handles": null,
+        "memoryBytes": 10000000,
+        "state": "S",
+        "protected": true
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z",
+    "note": null
+  },
+  "connections": {
+    "available": true,
+    "items": [
+      {
+        "protocol": "tcp",
+        "local": "127.0.0.1:5432",
+        "remote": null,
+        "state": "LISTEN",
+        "process": "postgres",
+        "pid": 700
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z",
+    "note": null
+  },
+  "services": {
+    "available": true,
+    "items": [
+      {
+        "name": "ssh.service",
+        "description": "OpenSSH server",
+        "state": "running",
+        "startup": "enabled"
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z",
+    "note": null
+  },
+  "serviceDetails": {
+    "name": "ssh.service",
+    "description": "OpenSSH server",
+    "account": "root",
+    "command": "/usr/sbin/sshd -D",
+    "startup": "enabled",
+    "dependsOn": [
+      "network.target"
+    ],
+    "requiredBy": []
+  },
+  "events": {
+    "available": true,
+    "items": [
+      {
+        "at": "2026-12-04T09:59:00.000Z",
+        "level": "warning",
+        "source": "kernel",
+        "message": "usb 1-1: device descriptor read error",
+        "security": false
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z",
+    "note": null
+  },
+  "securityEvents": {
+    "available": true,
+    "items": [
+      {
+        "at": "2026-12-04T09:58:00.000Z",
+        "level": "warning",
+        "source": "sshd",
+        "message": "Failed password for invalid user admin",
+        "security": true
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z",
+    "note": "Run as administrator to read the Windows security log."
+  },
+  "unavailable": {
+    "available": false,
+    "items": [],
+    "checkedAt": "2026-12-04T10:00:00.000Z",
+    "note": null
+  },
+  "inspect": {
+    "pid": 500,
+    "path": "/usr/bin/editor",
+    "sha256": "abababababababababababababababababababababababababababababababab",
+    "signature": {
+      "status": "package",
+      "signer": "editor (dpkg)",
+      "detail": null
+    }
+  }
+}

@@ -26,6 +26,7 @@ import type { ScanService } from "./scan-service";
 import type { SettingsService } from "./settings-service";
 import type { AccountService } from "./account-service";
 import type { UpdateService } from "./update-service";
+import type { MonitorService } from "./monitor-service";
 import type { BackupService } from "./backup-service";
 import { IpcError } from "./protocol";
 
@@ -82,6 +83,8 @@ export interface CoreHost {
   updates?: UpdateService;
   /** Encrypted backups. */
   backups?: BackupService;
+  /** System monitor, process explorer, services, system and security logs. */
+  monitor?: MonitorService;
 }
 
 export type Handler = (params: unknown) => Promise<unknown>;
@@ -103,7 +106,7 @@ export function toggleChanges(params: unknown): Partial<Record<HomeToggle["key"]
 
 /** Events pushed to every client (the native window and the Guardian pet). */
 export type Emit = (
-  event: "home.changed" | "scan.started" | "scan.progress" | "scan.finished" | "network.progress" | "network.scanned" | "threat.blocked" | "alert" | "clipboard.armed" | "clipboard.cleared" | "safepay.started" | "safepay.ended" | "backup.progress" | "schedule.ran" | "settings.changed",
+  event: "home.changed" | "scan.started" | "scan.progress" | "scan.finished" | "network.progress" | "network.scanned" | "threat.blocked" | "alert" | "clipboard.armed" | "clipboard.cleared" | "safepay.started" | "safepay.ended" | "backup.progress" | "schedule.ran" | "settings.changed" | "monitor.sample" | "monitor.event",
   payload: unknown,
 ) => void;
 
@@ -171,6 +174,21 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
       await changed();
       return summary;
     },
+    "monitor.get": async () => need(host.monitor, "The system monitor").status(),
+    "monitor.start": async () => need(host.monitor, "The system monitor").start(),
+    "monitor.stop": async () => need(host.monitor, "The system monitor").stop(),
+    "monitor.history": async (params) => need(host.monitor, "The system monitor").history(params),
+    "monitor.security_log": async (params) => need(host.monitor, "The system monitor").securityLog(params),
+    "monitor.connections": async () => need(host.monitor, "The system monitor").connections(),
+    "monitor.services": async () => need(host.monitor, "The system monitor").services(),
+    "monitor.service_details": async (params) => need(host.monitor, "The system monitor").serviceDetails(params),
+    "monitor.service_control": async (params) => need(host.monitor, "The system monitor").serviceControl(params),
+    "monitor.service_startup": async (params) => need(host.monitor, "The system monitor").serviceStartup(params),
+    "monitor.events": async (params) => need(host.monitor, "The system monitor").events(params),
+    "monitor.security_events": async (params) => need(host.monitor, "The system monitor").securityEvents(params),
+    "monitor.processes": async () => need(host.monitor, "The process explorer").processes(),
+    "monitor.inspect": async (params) => need(host.monitor, "The process explorer").inspect(params),
+    "monitor.process_control": async (params) => need(host.monitor, "The process explorer").processControl(params),
     "backup.verify": async (params) => need(host.backups, "Backups").verify(params),
     "backup.restore": async (params) => need(host.backups, "Backups").restore(params),
     "mail.get": async () => requireMail(host).status(),

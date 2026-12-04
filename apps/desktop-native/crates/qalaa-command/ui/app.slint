@@ -20,6 +20,16 @@ export struct FindingRow { title: string, detail: string, severity: string }
 export struct StartupRow { id: string, title: string, detail: string, is-new: bool, can-off: bool }
 export struct LockRow { device: string, title: string, detail: string, blocked: bool, available: bool }
 export struct PortRow { key: string, port: int, title: string, detail: string, fresh: bool, blocked: bool, exposed: bool }
+export struct ChartRow { title: string, value: string, path: string, path2: string, available: bool }
+export struct ProcRow { pid: int, name: string, detail: string, protected: bool, can-inspect: bool, confirm-end: string, confirm-suspend: string, confirm-resume: string, suspended: bool }
+export struct SvcRow { name: string, detail: string, running: bool, enabled: bool, confirm-stop: string, confirm-restart: string, confirm-disable: string }
+export struct MonitorLabels {
+    title: string, intro: string, live: string, processes: string, services: string, connections: string, events: string,
+    security: string, history: string, log: string, filter: string, refresh: string, end: string, suspend: string, resume: string,
+    details: string, confirm: string, cancel: string, protected: string, protected-note: string, start: string, stop: string,
+    restart: string, enable: string, disable: string, admin-note: string, hist-1: string, hist-24: string, hist-168: string,
+    legend-disk: string, legend-net: string,
+}
 export struct SettingsLabels {
     title: string, general: string, language: string, theme: string, device-name: string, server: string, save: string,
     protective-note: string, schedules: string, scan-schedule: string, backup-schedule: string, hour: string, keep: string,
@@ -66,7 +76,7 @@ export struct Labels {
     priv-aliases-web: string,
     mail: string, mail-title: string, mail-intro: string, mail-app-password: string, mail-host: string, mail-port: string,
     mail-user: string, mail-password: string, mail-connect: string, mail-check: string, mail-disconnect: string,
-    settings: string,
+    settings: string, monitor: string,
     browsing: string, brw-title: string, brw-intro: string, brw-history: string, brw-days: string, brw-check-history: string,
     brw-clear: string, brw-extensions: string, brw-check-extensions: string,
 }
@@ -93,6 +103,53 @@ component Muted inherits Text {
     font-family: Theme.font;
     wrap: word-wrap;
     horizontal-alignment: Theme.rtl ? right : left;
+}
+
+/// A native line chart: the view model draws paths in a 100 × 40 box (oldest on the left).
+component Chart inherits Rectangle {
+    in property <ChartRow> chart;
+    in property <string> legend;
+    min-height: 128px;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: 8px;
+    accessible-role: groupbox;
+    accessible-label: chart.title + ": " + chart.value;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: chart.title; font-weight: 600; color: Theme.ink; horizontal-stretch: 1; horizontal-alignment: Theme.rtl ? right : left; }
+            Text { text: chart.value; color: chart.available ? Theme.ink : Theme.muted; horizontal-alignment: Theme.rtl ? left : right; }
+        }
+        Rectangle {
+            min-height: 72px;
+            vertical-stretch: 1;
+            background: Theme.base;
+            border-radius: 6px;
+            clip: true;
+            if chart.path != "": Path {
+                width: parent.width;
+                height: parent.height;
+                commands: chart.path;
+                viewbox-width: 100;
+                viewbox-height: 40;
+                stroke: Theme.active;
+                stroke-width: 2px;
+            }
+            if chart.path2 != "": Path {
+                width: parent.width;
+                height: parent.height;
+                commands: chart.path2;
+                viewbox-width: 100;
+                viewbox-height: 40;
+                stroke: Theme.attention;
+                stroke-width: 2px;
+            }
+        }
+        if legend != "" && chart.path2 != "": Muted { text: legend; font-size: 12px; }
+    }
 }
 
 component Dot inherits Rectangle {
@@ -147,6 +204,7 @@ component NavRail inherits VerticalLayout {
     Button { text: labels.credentials; checkable: true; checked: page == "credentials"; clicked => { page = "credentials"; } }
     Button { text: labels.behaviour; checkable: true; checked: page == "behaviour"; clicked => { page = "behaviour"; } }
     Button { text: labels.brokers; checkable: true; checked: page == "brokers"; clicked => { page = "brokers"; } }
+    Button { text: labels.monitor; checkable: true; checked: page == "monitor"; clicked => { page = "monitor"; } }
     Button { text: labels.settings; checkable: true; checked: page == "settings"; clicked => { page = "settings"; } }
     Button { text: labels.about; checkable: true; checked: page == "about"; clicked => { page = "about"; } }
     Rectangle {}
@@ -374,6 +432,25 @@ export component App inherits Window {
         Palette.color-scheme = theme-pref == "dark" ? ColorScheme.dark : theme-pref == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     callback settings-action(string, string);
+    // Monitor
+    in property <MonitorLabels> mon-labels;
+    in-out property <string> mon-tab: "live";
+    in property <[ChartRow]> mon-charts;
+    in property <string> mon-summary;
+    in property <[ChartRow]> mon-hist;
+    in-out property <int> mon-hours: 24;
+    in property <[ProcRow]> mon-procs;
+    in property <[SvcRow]> mon-services;
+    in property <[FindingRow]> mon-lines;
+    in property <string> mon-note;
+    in property <bool> mon-can-suspend: true;
+    in property <bool> mon-can-manage: true;
+    in-out property <string> mon-filter;
+    in-out property <string> mon-inspect-text;
+    /// The change waiting for confirmation: "end:500", "stop:ssh.service", or "".
+    in-out property <string> mon-pending;
+    in-out property <string> mon-pending-text;
+    callback monitor-action(string, string);
     callback mail-action(string);
     callback brw-action(string);
     changed page => { page-changed(page); }
@@ -1508,6 +1585,214 @@ export component App inherits Window {
                                     spacing: 4px;
                                     Text { text: row.title; font-weight: 600; color: Theme.ink; horizontal-alignment: Theme.rtl ? right : left; }
                                     Muted { text: row.detail; }
+                                }
+                            }
+                        }
+                    }
+
+                    if connected && page == "monitor": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 12px;
+                            Heading { text: mon-labels.title; font-size: 20px; }
+                            Muted { text: mon-labels.intro; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: mon-labels.live; checkable: true; checked: mon-tab == "live"; clicked => { root.mon-pending = ""; root.monitor-action("tab", "live"); } }
+                                Button { text: mon-labels.processes; checkable: true; checked: mon-tab == "processes"; clicked => { root.mon-pending = ""; root.monitor-action("tab", "processes"); } }
+                                Button { text: mon-labels.services; checkable: true; checked: mon-tab == "services"; clicked => { root.mon-pending = ""; root.monitor-action("tab", "services"); } }
+                                Button { text: mon-labels.connections; checkable: true; checked: mon-tab == "connections"; clicked => { root.mon-pending = ""; root.monitor-action("tab", "connections"); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: mon-labels.events; checkable: true; checked: mon-tab == "events"; clicked => { root.mon-pending = ""; root.monitor-action("tab", "events"); } }
+                                Button { text: mon-labels.security; checkable: true; checked: mon-tab == "security"; clicked => { root.mon-pending = ""; root.monitor-action("tab", "security"); } }
+                                Button { text: mon-labels.history; checkable: true; checked: mon-tab == "history"; clicked => { root.mon-pending = ""; root.monitor-action("tab", "history"); } }
+                                Button { text: mon-labels.log; checkable: true; checked: mon-tab == "log"; clicked => { root.mon-pending = ""; root.monitor-action("tab", "log"); } }
+                            }
+                            if mon-tab != "live" && mon-tab != "history": HorizontalLayout {
+                                spacing: 8px;
+                                if mon-tab == "processes" || mon-tab == "services" || mon-tab == "connections": LineEdit {
+                                    placeholder-text: mon-labels.filter;
+                                    accessible-label: mon-labels.filter;
+                                    text <=> root.mon-filter;
+                                    edited(text) => { root.monitor-action("filter", text); }
+                                }
+                                Button { text: mon-labels.refresh; enabled: !busy; clicked => { root.mon-pending = ""; root.monitor-action("refresh", ""); } }
+                            }
+                            // A change to a process or service is confirmed first.
+                            if mon-pending != "": Rectangle {
+                                border-color: Theme.attention;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                accessible-role: groupbox;
+                                accessible-label: mon-pending-text;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Text { text: mon-pending-text; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: Theme.rtl ? end : start;
+                                        Button {
+                                            text: mon-labels.confirm;
+                                            accessible-label: mon-labels.confirm + ": " + mon-pending-text;
+                                            primary: true;
+                                            enabled: !busy;
+                                            clicked => { root.monitor-action(root.mon-tab == "services" ? "service" : "process", root.mon-pending); root.mon-pending = ""; }
+                                        }
+                                        Button { text: mon-labels.cancel; clicked => { root.mon-pending = ""; } }
+                                    }
+                                }
+                            }
+                            if mon-note != "": Muted { text: mon-note; }
+                            if mon-tab == "live": VerticalLayout {
+                                spacing: 10px;
+                                for chart[i] in mon-charts: Chart { chart: chart; legend: i == 2 ? mon-labels.legend-disk : i == 3 ? mon-labels.legend-net : ""; }
+                                if mon-summary != "": Muted { text: mon-summary; }
+                            }
+                            if mon-tab == "history": VerticalLayout {
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: Theme.rtl ? end : start;
+                                    Button { text: mon-labels.hist-1; checkable: true; checked: mon-hours == 1; clicked => { root.monitor-action("hours", "1"); } }
+                                    Button { text: mon-labels.hist-24; checkable: true; checked: mon-hours == 24; clicked => { root.monitor-action("hours", "24"); } }
+                                    Button { text: mon-labels.hist-168; checkable: true; checked: mon-hours == 168; clicked => { root.monitor-action("hours", "168"); } }
+                                }
+                                for chart[i] in mon-hist: Chart { chart: chart; legend: i == 2 ? mon-labels.legend-disk : i == 3 ? mon-labels.legend-net : ""; }
+                            }
+                            if mon-tab == "processes": Muted { text: mon-labels.protected-note; font-size: 12px; }
+                            if mon-tab == "processes" && mon-inspect-text != "": Rectangle {
+                                border-color: Theme.active;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                accessible-role: groupbox;
+                                accessible-label: mon-inspect-text;
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Text { text: mon-inspect-text; color: Theme.ink; wrap: word-wrap; horizontal-stretch: 1; horizontal-alignment: Theme.rtl ? right : left; }
+                                    Button { text: mon-labels.cancel; accessible-label: mon-labels.cancel + ": " + mon-labels.details; horizontal-stretch: 0; clicked => { root.mon-inspect-text = ""; } }
+                                }
+                            }
+                            if mon-tab == "processes": VerticalLayout {
+                                spacing: 6px;
+                                for row in mon-procs: Rectangle {
+                                    border-color: root.mon-pending != "" && (root.mon-pending == "end:" + row.pid || root.mon-pending == "suspend:" + row.pid || root.mon-pending == "resume:" + row.pid) ? Theme.attention : Theme.line;
+                                    border-width: 1px;
+                                    border-radius: 8px;
+                                    accessible-role: groupbox;
+                                    accessible-label: row.name;
+                                    HorizontalLayout {
+                                        padding: 10px;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            Text {
+                                                text: row.name + (row.protected ? "  · " + mon-labels.protected : "");
+                                                font-weight: 600;
+                                                color: Theme.ink;
+                                                wrap: word-wrap;
+                                                horizontal-alignment: Theme.rtl ? right : left;
+                                            }
+                                            Muted { text: row.detail; font-size: 12px; }
+                                        }
+                                        if row.can-inspect: VerticalLayout { alignment: center; Button {
+                                            text: mon-labels.details;
+                                            accessible-label: mon-labels.details + ": " + row.name + " " + row.pid;
+                                            enabled: !busy;
+                                            clicked => { root.monitor-action("inspect", row.pid); }
+                                        } }
+                                        if !row.protected && mon-can-suspend: VerticalLayout { alignment: center; Button {
+                                            text: row.suspended ? mon-labels.resume : mon-labels.suspend;
+                                            accessible-label: (row.suspended ? mon-labels.resume : mon-labels.suspend) + ": " + row.name + " " + row.pid;
+                                            enabled: !busy;
+                                            clicked => {
+                                                root.mon-pending = (row.suspended ? "resume:" : "suspend:") + row.pid;
+                                                root.mon-pending-text = row.suspended ? row.confirm-resume : row.confirm-suspend;
+                                            }
+                                        } }
+                                        if !row.protected: VerticalLayout { alignment: center; Button {
+                                            text: mon-labels.end;
+                                            accessible-label: mon-labels.end + ": " + row.name + " " + row.pid;
+                                            enabled: !busy;
+                                            clicked => { root.mon-pending = "end:" + row.pid; root.mon-pending-text = row.confirm-end; }
+                                        } }
+                                    }
+                                }
+                            }
+                            if mon-tab == "services" && mon-can-manage: Muted { text: mon-labels.admin-note; font-size: 12px; }
+                            if mon-tab == "services": VerticalLayout {
+                                spacing: 6px;
+                                for row in mon-services: Rectangle {
+                                    border-color: Theme.line;
+                                    border-width: 1px;
+                                    border-radius: 8px;
+                                    accessible-role: groupbox;
+                                    accessible-label: row.name;
+                                    HorizontalLayout {
+                                        padding: 10px;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            Text { text: row.name; font-weight: 600; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                            Muted { text: row.detail; font-size: 12px; }
+                                        }
+                                        if mon-can-manage && !row.running: VerticalLayout { alignment: center; Button {
+                                            text: mon-labels.start;
+                                            accessible-label: mon-labels.start + ": " + row.name;
+                                            enabled: !busy;
+                                            clicked => { root.monitor-action("service", "start:" + row.name); }
+                                        } }
+                                        if mon-can-manage && row.running: VerticalLayout { alignment: center; Button {
+                                            text: mon-labels.restart;
+                                            accessible-label: mon-labels.restart + ": " + row.name;
+                                            enabled: !busy;
+                                            clicked => { root.mon-pending = "restart:" + row.name; root.mon-pending-text = row.confirm-restart; }
+                                        } }
+                                        if mon-can-manage && row.running: VerticalLayout { alignment: center; Button {
+                                            text: mon-labels.stop;
+                                            accessible-label: mon-labels.stop + ": " + row.name;
+                                            enabled: !busy;
+                                            clicked => { root.mon-pending = "stop:" + row.name; root.mon-pending-text = row.confirm-stop; }
+                                        } }
+                                        if mon-can-manage: VerticalLayout { alignment: center; Button {
+                                            text: row.enabled ? mon-labels.disable : mon-labels.enable;
+                                            accessible-label: (row.enabled ? mon-labels.disable : mon-labels.enable) + ": " + row.name;
+                                            enabled: !busy;
+                                            clicked => {
+                                                if row.enabled {
+                                                    root.mon-pending = "disable:" + row.name;
+                                                    root.mon-pending-text = row.confirm-disable;
+                                                } else {
+                                                    root.monitor-action("service", "enable:" + row.name);
+                                                }
+                                            }
+                                        } }
+                                    }
+                                }
+                            }
+                            if mon-tab == "connections" || mon-tab == "events" || mon-tab == "security" || mon-tab == "log": VerticalLayout {
+                                spacing: 4px;
+                                for row in mon-lines: Rectangle {
+                                    accessible-role: list-item;
+                                    accessible-label: row.title + ", " + row.detail;
+                                    HorizontalLayout {
+                                        padding: 6px;
+                                        spacing: 10px;
+                                        if !Theme.rtl: Dot { status: row.severity == "alert" ? "off" : row.severity == "warning" ? "attention" : "info"; y: (parent.height - self.height) / 2; }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            Text { text: row.title; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                            Muted { text: row.detail; font-size: 12px; }
+                                        }
+                                        if Theme.rtl: Dot { status: row.severity == "alert" ? "off" : row.severity == "warning" ? "attention" : "info"; y: (parent.height - self.height) / 2; }
+                                    }
                                 }
                             }
                         }

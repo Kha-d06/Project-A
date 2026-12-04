@@ -9,6 +9,7 @@ mod generated {
 pub use generated::*;
 
 pub mod monitor_view;
+pub mod reports_view;
 pub mod strings;
 pub mod tools_view;
 pub mod view;
@@ -208,6 +209,7 @@ pub fn labels(lang: Lang) -> Labels {
         settings: s("nav.settings"),
         monitor: s("nav.monitor"),
         tools: s("nav.tools"),
+        reports: s("nav.reports"),
     }
 }
 
@@ -357,6 +359,7 @@ pub fn set_language(app: &App, lang: Lang) {
     set_settings_language(app, lang);
     app.set_mon_labels(monitor_labels(lang));
     app.set_tools_labels(tools_labels(lang));
+    set_reports_language(app, lang);
     app.set_rtl(lang.rtl());
 }
 
@@ -986,4 +989,33 @@ pub fn set_firewall(app: &App, view: &tools_view::FirewallView) {
     app.set_fw_supported(view.supported);
     app.set_fw_blocked(strings(view.blocked.clone()));
     app.set_fw_note(view.note.clone().into());
+}
+
+/// The History & reports page's words, its export list and its format list.
+pub fn set_reports_language(app: &App, lang: Lang) {
+    let s = |key: &str| SharedString::from(t(lang, key));
+    app.set_rep_labels(ReportsLabels {
+        title: s("rep.title"),
+        history_title: s("rep.history_title"),
+        only_threats: s("rep.only_threats"),
+        refresh: s("rep.refresh"),
+        exports_title: s("rep.exports_title"),
+        exports_intro: s("rep.exports_intro"),
+        format: s("rep.format"),
+        save: s("rep.save"),
+        notice: s("rep.notice"),
+        open_folder: s("rep.open_folder"),
+    });
+    app.set_rep_kinds(strings(
+        reports_view::EXPORT_KINDS
+            .iter()
+            .map(|k| t(lang, &format!("rep.kind.{k}")).to_owned())
+            .collect(),
+    ));
+    app.set_rep_formats(strings(reports_view::FORMATS.iter().map(|f| f.to_uppercase()).collect()));
+}
+
+pub fn set_reports_history(app: &App, view: &tools_view::ListView) {
+    app.set_rep_summary(view.summary.clone().into());
+    app.set_rep_history(info_rows(view));
 }

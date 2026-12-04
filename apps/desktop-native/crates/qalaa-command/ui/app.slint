@@ -42,6 +42,10 @@ export struct ToolsLabels {
     apps-intro: string, apps-list: string, apps-filter: string, procs-title: string, procs-intro: string, procs-check: string,
     open-monitor: string,
 }
+export struct ReportsLabels {
+    title: string, history-title: string, only-threats: string, refresh: string, exports-title: string, exports-intro: string,
+    format: string, save: string, notice: string, open-folder: string,
+}
 export struct SettingsLabels {
     title: string, general: string, language: string, theme: string, device-name: string, server: string, save: string,
     protective-note: string, schedules: string, scan-schedule: string, backup-schedule: string, hour: string, keep: string,
@@ -88,7 +92,7 @@ export struct Labels {
     priv-aliases-web: string,
     mail: string, mail-title: string, mail-intro: string, mail-app-password: string, mail-host: string, mail-port: string,
     mail-user: string, mail-password: string, mail-connect: string, mail-check: string, mail-disconnect: string,
-    settings: string, monitor: string, tools: string,
+    settings: string, monitor: string, tools: string, reports: string,
     browsing: string, brw-title: string, brw-intro: string, brw-history: string, brw-days: string, brw-check-history: string,
     brw-clear: string, brw-extensions: string, brw-check-extensions: string,
 }
@@ -237,6 +241,7 @@ component NavRail inherits VerticalLayout {
     Button { text: labels.brokers; checkable: true; checked: page == "brokers"; clicked => { page = "brokers"; } }
     Button { text: labels.monitor; checkable: true; checked: page == "monitor"; clicked => { page = "monitor"; } }
     Button { text: labels.tools; checkable: true; checked: page == "tools"; clicked => { page = "tools"; } }
+    Button { text: labels.reports; checkable: true; checked: page == "reports"; clicked => { page = "reports"; } }
     Button { text: labels.settings; checkable: true; checked: page == "settings"; clicked => { page = "settings"; } }
     Button { text: labels.about; checkable: true; checked: page == "about"; clicked => { page = "about"; } }
     Rectangle {}
@@ -508,6 +513,18 @@ export component App inherits Window {
     in property <string> procs-summary;
     in property <[InfoRow]> procs-rows;
     callback tools-action(string, string);
+    // History & reports
+    in property <ReportsLabels> rep-labels;
+    in property <string> rep-summary;
+    in property <[InfoRow]> rep-history;
+    in-out property <bool> rep-threats-only;
+    /// What can be exported: the label of each, in the order of EXPORT_KINDS.
+    in property <[string]> rep-kinds;
+    in property <[string]> rep-formats;
+    in-out property <int> rep-format-index;
+    in property <string> rep-saved;
+    in property <bool> rep-can-open;
+    callback reports-action(string, string);
     callback mail-action(string);
     callback brw-action(string);
     changed page => { page-changed(page); }
@@ -2076,6 +2093,66 @@ export component App inherits Window {
                                 Button { text: tools-labels.open-startup; clicked => { root.page = "posture"; } }
                                 Button { text: tools-labels.open-deep; clicked => { root.page = "scan"; } }
                             }
+                        }
+                    }
+
+                    if connected && page == "reports": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: rep-labels.title; font-size: 20px; }
+                            Rectangle {
+                                border-color: Theme.line;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                height: notice-text.preferred-height + 20px;
+                                accessible-role: text;
+                                accessible-label: rep-labels.notice;
+                                notice-text := Text { x: 12px; width: parent.width - 24px; y: 10px; text: rep-labels.notice; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            Heading { text: rep-labels.exports-title; }
+                            Muted { text: rep-labels.exports-intro; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: Theme.rtl ? end : start;
+                                Muted { text: rep-labels.format; vertical-alignment: center; }
+                                ComboBox { model: rep-formats; current-index <=> root.rep-format-index; accessible-label: rep-labels.format; enabled: !busy; }
+                            }
+                            for kind[i] in rep-kinds: HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: kind; color: Theme.ink; horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: Theme.rtl ? right : left; }
+                                Button {
+                                    text: rep-labels.save;
+                                    accessible-label: rep-labels.save + ": " + kind;
+                                    enabled: !busy;
+                                    clicked => { root.reports-action("export", i); }
+                                }
+                            }
+                            if rep-saved != "": Text { text: rep-saved; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            if rep-can-open: HorizontalLayout {
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: rep-labels.open-folder; clicked => { root.reports-action("open-folder", ""); } }
+                            }
+                        }
+                    }
+
+                    if connected && page == "reports": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: rep-labels.history-title; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Switch {
+                                    text: rep-labels.only-threats;
+                                    checked <=> root.rep-threats-only;
+                                    accessible-label: rep-labels.only-threats;
+                                    toggled => { root.reports-action("history", ""); }
+                                }
+                                Button { text: rep-labels.refresh; enabled: !busy; clicked => { root.reports-action("history", ""); } }
+                            }
+                            Text { text: rep-summary; color: Theme.ink; font-weight: 600; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            InfoRows { rows: rep-history; }
                         }
                     }
 

@@ -386,3 +386,23 @@ fn utilities_fixture_decodes_and_round_trips() {
         assert_eq!(value.expect("encodes"), json[key], "{key} round-trips");
     }
 }
+
+#[test]
+fn reports_fixture_decodes_and_round_trips() {
+    use qalaa_ipc::{SavedExport, ScanHistory};
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/reports.json")).expect("json");
+    let history: ScanHistory = serde_json::from_value(json["history"].clone()).expect("history");
+    assert_eq!(history.entries[0].verdict, "malicious");
+    assert_eq!(history.threats, 1);
+    let threats: ScanHistory = serde_json::from_value(json["threats"].clone()).expect("threats");
+    assert_eq!(threats.entries.len(), 1);
+    let saved: SavedExport = serde_json::from_value(json["export"].clone()).expect("export");
+    assert!(!saved.signed);
+    for (key, value) in [
+        ("history", serde_json::to_value(&history)),
+        ("threats", serde_json::to_value(&threats)),
+        ("export", serde_json::to_value(&saved)),
+    ] {
+        assert_eq!(value.expect("encodes"), json[key], "{key} round-trips");
+    }
+}

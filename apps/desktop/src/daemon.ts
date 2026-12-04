@@ -32,9 +32,11 @@ import type { BackupService } from "./core/backup-service";
 import type { ScheduleService } from "./core/schedule-service";
 import type { SettingsService } from "./core/settings-service";
 import { type UpdateService, manifestUpdater } from "./core/update-service";
-import { type FeatureEnv, createAccountService, createBackupService, createScheduleService, createSettingsService, createUpdateService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createMonitorService, createToolsService, createUtilitiesService } from "./core/feature-services";
+import { type FeatureEnv, createAccountService, createBackupService, createScheduleService, createSettingsService, createUpdateService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createMonitorService, createToolsService, createUtilitiesService, createReportsService } from "./core/feature-services";
 import type { ToolsService } from "./core/tools-service";
 import type { UtilitiesService } from "./core/utilities-service";
+import type { ReportsService } from "./core/reports-service";
+import { IpcError } from "./core/protocol";
 import type { MonitorService } from "./core/monitor-service";
 import { VpnService } from "./core/vpn-service";
 import { ProtectionService, onAccessIdentity } from "./core/protection-service";
@@ -87,7 +89,7 @@ async function mtime(file: string): Promise<string | null> {
   }
 }
 
-export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService }> {
+export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService }> {
   const settingsFile = join(dataDir, "settings.json");
   const historyFile = join(dataDir, "history.json");
   let settings = await loadSettings(settingsFile, defaultSettings(join(homedir(), "Downloads"), [], hostname().slice(0, 80) || "This computer"));
@@ -319,6 +321,27 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
   const tools = createToolsService(features, homedir(), (kind, level, message) => monitor.log(kind, level, message));
   const utilities = createUtilitiesService(features, { isExcluded: (path) => isExcluded(path, settings.exclusions), scanFile: (path) => scanFile(path, scanContext()) });
   const history = () => scans.results();
+  const reports = createReportsService(features, {
+    monitor,
+    scanHistory: history,
+    async inputs(kind) {
+      // Only the security audit needs a fresh posture check; the others read hardware and history.
+      const status = kind !== "security" || postureService.status().posture ? postureService.status() : await postureService.check();
+      if (kind === "security" && !status.posture) throw new IpcError("unavailable", "The security checks couldn't be run.");
+      return {
+        posture: status.posture ?? { score: null, checks: [], checkedAt: new Date().toISOString() },
+        integrity: integrity.state,
+        security: {
+          firewall: status.firewall ?? { state: "unknown", detail: null },
+          encryption: status.encryption ?? { state: "unknown", detail: null },
+          ports: await listeningPorts().catch(() => null),
+          startup: status.startup,
+        },
+        history: monitor.history({ hours: 24 }).points,
+        events: monitor.securityLog({ limit: 100 }).events,
+      };
+    },
+  });
 
   return {
     version: VERSION,
@@ -351,6 +374,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     monitor,
     tools,
     utilities,
+    reports,
     async homeInput(): Promise<HomeInput> {
       const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
       return {

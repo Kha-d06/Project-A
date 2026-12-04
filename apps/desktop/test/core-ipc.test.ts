@@ -334,6 +334,44 @@ describe.skipIf(process.platform !== "linux")("the background service's tools", 
   });
 });
 
+describe.skipIf(process.platform !== "linux")("History & reports over a real socket", () => {
+  it("lists the scan history and saves labelled exports without the IPC token", { timeout: 60_000 }, async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "qalaa-daemon-reports-"));
+    const exports = join(dataDir, "exports");
+    vi.stubEnv("QALAA_EXPORT_DIR", exports);
+    await writeFile(join(dataDir, "settings.json"), JSON.stringify({ language: "en" }));
+    const endpoint = join(dataDir, "d.sock");
+    const paths = { ...ipcPaths("linux", { QALAA_IPC_ENDPOINT: endpoint }, dataDir) };
+    let server: IpcServer | null = null;
+    const broadcast = (event: Parameters<IpcServer["broadcast"]>[0], payload: unknown) => server?.broadcast(event, payload);
+    const host = await createDaemonHost(dataDir, broadcast);
+    server = await startIpcServer(paths, createHandlers(host, broadcast), { version: host.version });
+    servers.push(server);
+    const client = await Client.connect(endpoint);
+    const token = (await readFile(paths.tokenFile, "utf8")).trim();
+    await client.call("hello", { token, client: "test" });
+    try {
+      expect((await client.call("reports.history")).result).toMatchObject({ entries: [], total: 0, threats: 0 });
+      // The token appears in Qalaa's own log, then must not appear in the export of that log.
+      host.monitor.log("test", "info", `diagnostic token=${token} and ${token}`);
+      const saved = (await client.call("reports.export", { kind: "activity_log", format: "csv" })).result as { path: string; folder: string; signed: boolean; sha256: string };
+      expect(saved.folder).toBe(exports);
+      expect(saved.signed).toBe(false);
+      const text = await readFile(saved.path, "utf8");
+      expect(text).toContain("diagnostic token=[removed]");
+      expect(text).not.toContain(token);
+      expect(text).toContain("not signed");
+      const inventory = (await client.call("reports.export", { kind: "inventory", format: "html" })).result as { path: string };
+      expect(await readFile(inventory.path, "utf8")).toContain("Hardware inventory");
+      expect((await client.call("reports.export", { kind: "security", format: "pdf" })).error).toMatchObject({ code: "bad_params" });
+    } finally {
+      vi.unstubAllEnvs();
+      host.monitor.stopRecording();
+      client.end();
+    }
+  });
+});
+
 describe.skipIf(process.platform === "win32")("the socket folder", () => {
   it("must be this user's, closed to others, with a parent others can't write to", async () => {
     const { chmod, mkdir, symlink } = await import("node:fs/promises");

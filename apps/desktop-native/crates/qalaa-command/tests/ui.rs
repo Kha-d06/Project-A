@@ -986,6 +986,43 @@ fn command_centre_interface() {
         ]
     );
 
+    // --- History & reports: the ordinary-export notice is always shown; saving and filtering go to the service.
+    let rep_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/reports.json")).expect("reports fixture");
+    app.set_page("reports".into());
+    let rep_calls = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    {
+        let calls = Rc::clone(&rep_calls);
+        app.on_reports_action(move |action, arg| calls.borrow_mut().push((action.to_string(), arg.to_string())));
+    }
+    assert!(
+        !labelled(&app, "Exports are ordinary files: not signed, and not verified evidence. They show what Qalaa read at the time and can be changed after saving. Passwords, tokens and keys found in them are replaced with [removed].").is_empty(),
+        "every export is labelled as ordinary"
+    );
+    let history: qalaa_ipc::ScanHistory = serde_json::from_value(rep_json["history"].clone()).expect("history");
+    qalaa_command::set_reports_history(&app, &qalaa_command::reports_view::history_view(&history, Lang::En));
+    assert!(!labelled(
+        &app,
+        "/home/me/Downloads/invoice.exe. Threat · Known ransomware · 4.0 KB · 2026-12-04 09:00"
+    )
+    .is_empty());
+    labelled(&app, "Save: Security audit")[0].invoke_accessible_default_action();
+    labelled(&app, "Save: System events (24 h)")[0].invoke_accessible_default_action();
+    labelled(&app, "Only files with threats")[0].invoke_accessible_default_action();
+    assert!(app.get_rep_threats_only());
+    assert!(labelled(&app, "Open folder").is_empty(), "nothing to open before a save");
+    app.set_rep_can_open(true);
+    labelled(&app, "Open folder")[0].invoke_accessible_default_action();
+    assert_eq!(
+        *rep_calls.borrow(),
+        vec![
+            ("export".to_owned(), "0".to_owned()),
+            ("export".to_owned(), "5".to_owned()),
+            ("history".to_owned(), String::new()),
+            ("open-folder".to_owned(), String::new()),
+        ]
+    );
+
     // --- About carries the Slint credit the royalty-free licence requires.
     app.set_page("about".into());
     assert!(ElementHandle::find_by_element_type_name(&app, "AboutSlint").count() >= 1);
@@ -1009,6 +1046,9 @@ fn command_centre_interface() {
         !labelled(&arabic, "لا يمكن ضمان المحو النهائي للملفات عن طريق الكتابة فوقها على أقراص SSD بسبب آلية توزيع الكتابة، أو أنظمة الملفات التي تستخدم النسخ عند الكتابة مثل Btrfs وZFS وAPFS، أو الأقراص المتزامنة مع الخدمات السحابية.").is_empty(),
         "the shredder's limitation in Arabic"
     );
+    arabic.set_page("reports".into());
+    assert!(!labelled(&arabic, "حفظ: تدقيق أمني").is_empty(), "exports in Arabic");
+    arabic.set_page("tools".into());
     assert!(
         !labelled(&arabic, "البرامج قيد التشغيل").is_empty(),
         "the running-programs check in Arabic"

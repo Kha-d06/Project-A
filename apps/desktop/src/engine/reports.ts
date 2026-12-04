@@ -5,6 +5,8 @@
  */
 
 export type ReportKind = "inventory" | "security" | "performance";
+/** Reports, plus the history and log exports rendered the same way. */
+export type ExportKind = ReportKind | "scan_history" | "activity_log" | "system_events";
 export type ReportFormat = "json" | "csv" | "html" | "pdf";
 
 export interface ReportSection {
@@ -15,10 +17,12 @@ export interface ReportSection {
 }
 
 export interface Report {
-  kind: ReportKind;
+  kind: ExportKind;
   title: string;
   generatedAt: string;
   computer: string;
+  /** What kind of file this is (an ordinary export, not verified evidence), shown at the top. */
+  notice?: string;
   sections: ReportSection[];
 }
 
@@ -36,6 +40,7 @@ function csvCell(value: string | number | null): string {
 /** One CSV: section, then each fact as "key,value" or each table row. */
 export function toCsv(report: Report): string {
   const lines: string[] = [[report.title, report.generatedAt, report.computer].map(csvCell).join(",")];
+  if (report.notice) lines.push(csvCell(report.notice));
   for (const section of report.sections) {
     lines.push("", csvCell(section.title));
     for (const [key, value] of section.facts ?? []) lines.push([key, value].map(csvCell).join(","));
@@ -75,8 +80,9 @@ dl{display:grid;grid-template-columns:220px 1fr;gap:4px 16px;margin:0} dt{color:
 table{border-collapse:collapse;width:100%;font-size:12px} th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #e4ddcf;vertical-align:top}
 th{color:#4b5164;font-weight:600} section{break-inside:avoid}
 footer{margin-top:28px;color:#5f6577;font-size:11px}
+.notice{margin:10px 0 0;padding:8px 10px;border:1px solid #e4ddcf;border-radius:6px;color:#4b5164;font-size:12px}
 </style></head><body><header><div class="brand">QALAA DESKTOP</div><h1>${escape(report.title)}</h1>
-<div class="meta">${escape(report.computer)} · ${escape(new Date(report.generatedAt).toUTCString())}</div></header>${sections}
+<div class="meta">${escape(report.computer)} · ${escape(new Date(report.generatedAt).toUTCString())}</div>${report.notice ? `<p class="notice">${escape(report.notice)}</p>` : ""}</header>${sections}
 <footer>Generated on this computer by Qalaa Desktop. It reflects only what the listed checks could read at that moment.</footer></body></html>`;
 }
 

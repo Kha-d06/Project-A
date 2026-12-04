@@ -48,8 +48,6 @@ import * as cfa from "./engine/cfa";
 import * as privacyBlock from "./engine/privacy-block";
 import { posture } from "./engine/posture";
 import { IntegrityMonitor } from "./engine/integrity";
-import * as reports from "./engine/reports";
-import { buildReport } from "./engine/report-data";
 import { Quarantine } from "./engine/quarantine";
 import { type Detection, type OfferedFolder, type ScanOutcome, RemoteAgent, quarantineCandidates } from "./engine/remote";
 import { type ScanContext, scanFile } from "./engine/scanner";
@@ -65,9 +63,10 @@ import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { ClipboardService, POLL_MS } from "./core/clipboard-service";
 import { systemClipboard } from "./engine/clipboard";
 import type { BrowsingService } from "./core/browsing-service";
-import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService, createMonitorService, createToolsService, createUtilitiesService } from "./core/feature-services";
+import { createAccountService, createBackupService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createScheduleService, createSettingsService, createUpdateService, createMonitorService, createToolsService, createUtilitiesService, createReportsService } from "./core/feature-services";
 import type { ToolsService } from "./core/tools-service";
 import type { UtilitiesService } from "./core/utilities-service";
+import type { ReportsService } from "./core/reports-service";
 import type { MonitorService } from "./core/monitor-service";
 import type { AccountService } from "./core/account-service";
 import type { BackupService } from "./core/backup-service";
@@ -154,6 +153,7 @@ const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
 let monitorService: MonitorService | null = null;
 let toolsService: ToolsService | null = null;
 let utilitiesService: UtilitiesService | null = null;
+let reportsService: ReportsService | null = null;
 /** Renews the live-reading lease while the classic Monitor screen is open. */
 let monitorLease: NodeJS.Timeout | null = null;
 let integrity: IntegrityMonitor;
@@ -391,6 +391,11 @@ async function stopOnAccessServer(): Promise<void> {
 async function pickedFolder(): Promise<string | null> {
   const picked = await dialog.showOpenDialog({ properties: ["openDirectory"] });
   return picked.canceled || !picked.filePaths[0] ? null : picked.filePaths[0];
+}
+
+function reportsOrFail(): ReportsService {
+  if (!reportsService) throw new Error("Reports aren't ready yet.");
+  return reportsService;
 }
 
 function utilities(): UtilitiesService {
@@ -1092,6 +1097,9 @@ const electronHost: CoreHost = {
   get utilities() {
     return utilitiesService ?? undefined;
   },
+  get reports() {
+    return reportsService ?? undefined;
+  },
   get monitor() {
     return monitorService ?? undefined;
   },
@@ -1444,17 +1452,10 @@ function registerIpc() {
   ipcMain.handle("report", async (_event, kind: unknown, format: unknown) => {
     if (kind !== "inventory" && kind !== "security" && kind !== "performance") throw new Error("Unknown report.");
     if (format !== "json" && format !== "csv" && format !== "html" && format !== "pdf") throw new Error("Unknown format.");
-    const report = await buildReport(kind, {
-      posture: lastPosture ?? (await postureCheck()),
-      integrity: integrity.state,
-      security: await securityCheck(),
-      sampler: new monitor.Sampler(),
-      history: monitorService?.history({ hours: 24 }).points ?? [],
-      events: monitorService?.securityLog({ limit: 100 }).events ?? [],
-    });
-    const content = reports.render(report, format === "pdf" ? "html" : format);
-    const saved = await saveExport(`qalaa-${kind}-${new Date().toISOString().slice(0, 10)}`, format, content);
-    if (saved) logEvent("report", "info", `${report.title} saved as ${format.toUpperCase()}`);
+    // Built, cleaned of secrets and labelled by the shared reports service; this window saves it (and prints PDFs).
+    const file = await reportsOrFail().render({ kind, format: format === "pdf" ? "html" : format });
+    const saved = await saveExport(file.name, format, file.content);
+    if (saved) logEvent("report", "info", `${file.name} saved as ${format.toUpperCase()}`);
     return saved;
   });
   ipcMain.handle("monitor-start", () => startMonitor());
@@ -1470,7 +1471,8 @@ function registerIpc() {
   });
   ipcMain.handle("monitor-events-export", async (_event, events: unknown, format: unknown) => {
     if (format !== "csv" && format !== "json" || !Array.isArray(events)) throw new Error("Unknown format.");
-    return saveExport(`qalaa-events-${new Date().toISOString().slice(0, 10)}`, format, monitor.exportEvents((events as monitor.LogEvent[]).slice(0, 10_000), format));
+    const file = await reportsOrFail().renderEvents((events as monitor.LogEvent[]).slice(0, 10_000), format);
+    return saveExport(file.name, format, file.content);
   });
   ipcMain.handle("monitor-service-control", async (_event, name: unknown, action: unknown) => listed(await monitorOrFail().serviceControl({ name, action })));
   ipcMain.handle("vpn-status", () => vpnStatus());
@@ -1624,6 +1626,17 @@ async function start() {
   monitorService = await createMonitorService({ platform: process.platform, dataDir: dir }, (event, payload) => {
     coreEmit(event, payload);
     send(event === "monitor.sample" ? "monitor-sample" : "monitor-event", payload);
+  });
+  reportsService = createReportsService({ platform: process.platform, dataDir: dir }, {
+    monitor: monitorService,
+    scanHistory: () => history,
+    inputs: async (kind) => ({
+      posture: kind === "security" ? lastPosture ?? (await postureCheck()) : lastPosture ?? { score: null, checks: [], checkedAt: new Date().toISOString() },
+      integrity: integrity.state,
+      security: kind === "security" ? await securityCheck() : { firewall: { state: "unknown", detail: null }, encryption: { state: "unknown", detail: null }, ports: null, startup: [] },
+      history: monitorService?.history({ hours: 24 }).points ?? [],
+      events: monitorService?.securityLog({ limit: 100 }).events ?? [],
+    }),
   });
   integrity = new IntegrityMonitor(join(dir, "integrity.json"), (changes) => {
     for (const change of changes) logEvent("integrity", "alert", `${change.kind}: ${change.path}`);

@@ -1,0 +1,50 @@
+{
+  "history": {
+    "entries": [
+      {
+        "path": "/home/me/Downloads/invoice.exe",
+        "name": "invoice.exe",
+        "size": 4096,
+        "verdict": "malicious",
+        "title": "Known ransomware",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "scannedAt": "2026-12-04T09:00:00.000Z"
+      },
+      {
+        "path": "/home/me/notes.txt",
+        "name": "notes.txt",
+        "size": 12,
+        "verdict": "no_known_threat",
+        "title": "",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "scannedAt": "2026-12-04T08:00:00.000Z"
+      }
+    ],
+    "total": 2,
+    "threats": 1
+  },
+  "threats": {
+    "entries": [
+      {
+        "path": "/home/me/Downloads/invoice.exe",
+        "name": "invoice.exe",
+        "size": 4096,
+        "verdict": "malicious",
+        "title": "Known ransomware",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "scannedAt": "2026-12-04T09:00:00.000Z"
+      }
+    ],
+    "total": 2,
+    "threats": 1
+  },
+  "export": {
+    "path": "/home/me/Documents/Qalaa/qalaa-security-2026-12-04.html",
+    "folder": "/home/me/Documents/Qalaa",
+    "name": "qalaa-security-2026-12-04.html",
+    "format": "html",
+    "bytes": 2048,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "signed": false
+  }
+}

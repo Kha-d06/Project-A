@@ -244,6 +244,18 @@ pub fn palette_entries(view: Option<&HomeView>, lang: Lang) -> Vec<PaletteEntry>
             title: t(lang, "nav.brokers").into(),
         },
         PaletteEntry {
+            id: "page.monitor".into(),
+            title: t(lang, "nav.monitor").into(),
+        },
+        PaletteEntry {
+            id: "page.tools".into(),
+            title: t(lang, "nav.tools").into(),
+        },
+        PaletteEntry {
+            id: "page.reports".into(),
+            title: t(lang, "nav.reports").into(),
+        },
+        PaletteEntry {
             id: "page.about".into(),
             title: t(lang, "palette.about").into(),
         },
@@ -2569,7 +2581,14 @@ mod tests {
         assert!(entries.iter().any(|e| e.id == "toggle.onAccessScan"));
         assert_eq!(
             filter_palette(&entries, "ports").iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-            ["page.ports"]
+            ["page.ports", "page.reports"]
+        );
+        assert_eq!(
+            filter_palette(&entries, "history reports")
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["page.reports"]
         );
         let found = filter_palette(&entries, "SCAN quick");
         assert_eq!(found.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["scan.quick"]);

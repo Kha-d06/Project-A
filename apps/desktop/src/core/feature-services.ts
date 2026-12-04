@@ -8,7 +8,9 @@
  * guard is) comes in through `FeatureEnv`.
  */
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
 import { checkHistory } from "../engine/history";
@@ -46,6 +48,11 @@ import * as processEngine from "../engine/processes";
 import { walk } from "../engine/walk";
 import type { ScanResult } from "../engine/types";
 import { UtilitiesService } from "./utilities-service";
+import { ReportsService } from "./reports-service";
+import { buildReport } from "../engine/report-data";
+import type { ReportKind } from "../engine/reports";
+import type { Posture } from "../engine/posture";
+import type { IntegrityStore } from "../engine/integrity";
 
 /** A command run with administrator rights (pkexec on Linux). */
 export type Elevate = (command: { command: string; args: string[] }) => Promise<void>;
@@ -337,5 +344,56 @@ export function createUtilitiesService(
       concernsFor: (process) => processEngine.concernsFor(process),
       scanFile: hooks.scanFile,
     },
+  });
+}
+
+/** Where exports are saved: Documents/Qalaa when there is a Documents folder, else "Qalaa exports" in the home folder. */
+export function exportFolder(home = homedir(), env: NodeJS.ProcessEnv = process.env): string {
+  if (env.QALAA_EXPORT_DIR) return env.QALAA_EXPORT_DIR;
+  const documents = join(home, "Documents");
+  return existsSync(documents) ? join(documents, "Qalaa") : join(home, "Qalaa exports");
+}
+
+/** What a report reads from this computer, gathered by the interface that hosts the service. */
+export interface ReportInputs {
+  posture: Posture;
+  integrity: IntegrityStore;
+  security: Parameters<typeof buildReport>[1]["security"];
+  history: Parameters<typeof buildReport>[1]["history"];
+  events: Parameters<typeof buildReport>[1]["events"];
+}
+
+/** History & reports (core/reports-service.ts). */
+export function createReportsService(
+  env: Pick<FeatureEnv, "platform" | "dataDir">,
+  hooks: {
+    inputs: (kind: ReportKind) => Promise<ReportInputs>;
+    scanHistory: () => readonly ScanResult[];
+    monitor: MonitorService;
+  },
+): ReportsService {
+  return new ReportsService({
+    exportDir: () => exportFolder(),
+    scanHistory: hooks.scanHistory,
+    buildReport: async (kind) => buildReport(kind, { ...(await hooks.inputs(kind)), sampler: new monitorEngine.Sampler(env.platform) }),
+    activityLog: (limit) => {
+      const log = hooks.monitor.securityLog({ limit });
+      return log.available ? log.events : null;
+    },
+    systemEvents: async (minutes) => {
+      const listing = await hooks.monitor.events({ minutes });
+      return listing.available ? listing.items : null;
+    },
+    // Qalaa's own credentials never go into a file: the linked device's token and the IPC token.
+    secrets: async () => {
+      const values: string[] = [];
+      const account = await loadAccount(join(env.dataDir, "account.json")).catch(() => null);
+      if (account?.token) values.push(account.token);
+      const ipc = await readFile(join(env.dataDir, "ipc-token"), "utf8").catch(() => "");
+      if (ipc.trim()) values.push(ipc.trim());
+      return values;
+    },
+    computer: () => hostname(),
+    log: (kind, level, message) => hooks.monitor.log(kind, level, message),
   });
 }

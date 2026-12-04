@@ -1410,3 +1410,40 @@ pub struct ProcessCheck {
     /// Processes whose executable couldn't be read.
     pub unreadable: u64,
 }
+
+/// One scanned file in the history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanHistoryEntry {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    /// malicious, suspicious, no_known_threat or not_scanned.
+    pub verdict: String,
+    /// The most serious finding, or the error; empty when there was nothing.
+    pub title: String,
+    pub sha256: Option<String>,
+    pub scanned_at: String,
+}
+
+/// `reports.history`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanHistory {
+    pub entries: Vec<ScanHistoryEntry>,
+    pub total: u64,
+    pub threats: u64,
+}
+
+/// `reports.export`: a file saved in Qalaa's export folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedExport {
+    pub path: String,
+    pub folder: String,
+    pub name: String,
+    pub format: String,
+    pub bytes: u64,
+    /// SHA-256 of the file as saved: lets the person notice later changes; proves nothing about its origin.
+    pub sha256: String,
+    /// Always false: exports are ordinary files.
+    pub signed: bool,
+}

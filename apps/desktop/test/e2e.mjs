@@ -424,6 +424,7 @@ const reportText = await readFile(join(exports, htmlReport), "utf8");
 assert.match(reportText, /Security audit/);
 assert.match(reportText, /Hardening checks/);
 assert.doesNotMatch(reportText, /<script/i);
+assert.match(reportText, /Ordinary export, not signed/, "every export says it isn't verified evidence");
 await page.click('[data-report="inventory-pdf"]');
 for (let i = 0; i < 150 && !(await readdir(exports)).some((f) => f.endsWith(".pdf")); i++) await new Promise((resolve) => setTimeout(resolve, 200));
 const pdf = (await readdir(exports)).find((f) => f.endsWith(".pdf"));
@@ -432,7 +433,7 @@ assert.equal((await readFile(join(exports, pdf))).subarray(0, 4).toString(), "%P
 await page.click('[data-report="performance-csv"]');
 for (let i = 0; i < 100 && !(await readdir(exports)).some((f) => f.endsWith(".csv")); i++) await new Promise((resolve) => setTimeout(resolve, 200));
 assert.match(await readFile(join(exports, (await readdir(exports)).find((f) => f.endsWith(".csv"))), "utf8"), /Programs using the most memory/);
-step("reports: security audit (HTML), hardware inventory (PDF) and performance snapshot (CSV) saved locally");
+step("reports: security audit (HTML, labelled as an ordinary export), hardware inventory (PDF) and performance snapshot (CSV) saved locally");
 await page.waitForFunction(() => !document.querySelector("#startup")?.textContent?.includes("New since your last review"));
 step("security centre: risky open port, startup entry running a downloaded script, new startup item since last review");
 

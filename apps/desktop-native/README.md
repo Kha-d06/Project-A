@@ -124,10 +124,20 @@ by default.
   programs with how to remove each through the system, and a check of every
   running program (its file scanned, unusual locations flagged). These only
   read: nothing is deleted, uninstalled or stopped from them.
-- Still only in the classic app, so Electron can't be removed yet:
-  security reports and exports; and scan history. The remote-scan
-  agent (scans started from the website) also still runs only in the classic
-  app. Each needs its handlers moved into `src/core` and a native view before
+- History & reports in the native window (`core/reports-service.ts`): the scan
+  history (all, or only files with threats), and saving the security audit,
+  hardware inventory, performance snapshot, scan history, Qalaa's activity log
+  and the system's event log as HTML, CSV or JSON. The service writes each file
+  into its own export folder (Documents/Qalaa, or "Qalaa exports" in the home
+  folder), never to a path a client names and never over an earlier file.
+  Before anything is written, passwords, tokens and keys in the text, and
+  Qalaa's own device and IPC tokens, are replaced with "[removed]". Every
+  export says it is an ordinary file, not signed and not verified evidence; the
+  SHA-256 shown after saving helps notice later changes and proves nothing
+  about origin. PDF stays in the classic window, which prints it from the same
+  HTML.
+- Still only in the classic app, so Electron can't be removed yet: the
+  remote-scan agent (scans started from the website). Each needs its handlers moved into `src/core` and a native view before
   the shell can go.
 - Fonts: the window asks for IBM Plex Sans and falls back to the system font;
   the font files are not bundled yet. Tabular numerals are not set yet.

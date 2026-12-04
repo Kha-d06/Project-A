@@ -9,6 +9,8 @@ use qalaa_command::monitor_view::{
     connections_view, events_view, history_charts, inspection_text, live_charts, live_summary, monitor_error, processes_view,
     security_log_view, services_view,
 };
+use qalaa_command::reports_view::{history_view, reports_error, saved_text, EXPORT_KINDS, FORMATS};
+use qalaa_command::set_reports_history;
 use qalaa_command::strings::{t, Lang};
 use qalaa_command::tools_view::{
     apps_view, duplicates_view, firewall_view, junk_cleaned_text, junk_rows, process_check_view, shred_result_text, shred_view, space_view,
@@ -41,6 +43,7 @@ use qalaa_ipc::{
     DuplicateReport, FirewallStatus, InstalledApp, InstalledApps, JunkCleaned, JunkStatus, ProcessCheck, ShredPreview, ShredResult,
     SpaceReport,
 };
+use qalaa_ipc::{SavedExport, ScanHistory};
 use serde_json::json;
 use slint::winit_030::WinitWindowAccessor;
 use slint::ComponentHandle;
@@ -57,6 +60,8 @@ struct State {
     palette: Shared<Vec<PaletteEntry>>,
     monitor: Mutex<MonitorCache>,
     tools: Mutex<ToolsCache>,
+    /// The folder the last export went into, for "Open folder".
+    export_folder: Mutex<Option<String>>,
 }
 
 /// The shredder's list and the ticket for its last check; the junk categories chosen.
@@ -1170,6 +1175,82 @@ fn tools_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
     }
 }
 
+// --- History & reports ----------------------------------------------------------------------
+
+fn reports_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
+    match action {
+        "history" => {
+            let threats = app.get_rep_threats_only();
+            on_client(
+                app,
+                state,
+                move |c| c.call::<ScanHistory>("reports.history", Some(json!({ "limit": 500, "threats": threats }))),
+                |app, lang, history| set_reports_history(app, &history_view(&history, lang)),
+            );
+        }
+        "export" => {
+            let Some(kind) = arg.parse::<usize>().ok().and_then(|i| EXPORT_KINDS.get(i)) else {
+                return;
+            };
+            let format = usize::try_from(app.get_rep_format_index())
+                .ok()
+                .and_then(|i| FORMATS.get(i))
+                .copied()
+                .unwrap_or("html");
+            let weak = app.as_weak();
+            let state = Arc::clone(state);
+            let lang = state.lang();
+            let params = json!({ "kind": kind, "format": format });
+            app.set_busy(true);
+            // A report can take a few seconds (the security audit runs its checks): its own connection.
+            thread::spawn(move || {
+                let result = connect().and_then(|mut c| c.call::<SavedExport>("reports.export", Some(params)));
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_busy(false);
+                    match result {
+                        Ok(saved) => {
+                            app.set_rep_saved(saved_text(&saved, lang).into());
+                            let can_open = std::path::Path::new(&saved.folder).is_dir();
+                            if let Ok(mut folder) = state.export_folder.lock() {
+                                *folder = can_open.then(|| saved.folder.clone());
+                            }
+                            app.set_rep_can_open(can_open);
+                        }
+                        Err(IpcError::Remote { code, message }) => app.set_notice(reports_error(&code, &message, lang).into()),
+                        Err(error) => app.set_notice(error.to_string().into()),
+                    }
+                });
+            });
+        }
+        "open-folder" => {
+            // Only the folder the service just saved into, and only while it is a folder.
+            let folder = state.export_folder.lock().ok().and_then(|f| f.clone());
+            if let Some(folder) = folder.filter(|f| std::path::Path::new(f).is_dir()) {
+                open_folder(&folder);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Shows a folder in the system's file manager.
+fn open_folder(folder: &str) {
+    let mut command = if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(folder);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(folder);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(folder);
+        c
+    };
+    let _ = command.spawn();
+}
+
 /// Hands an https opt-out page to the system's browser.
 fn open_in_browser(url: &str) {
     if !qalaa_command::view::safe_to_open(url) {
@@ -1454,6 +1535,7 @@ fn main() -> Result<(), slint::PlatformError> {
         palette: Arc::default(),
         monitor: Mutex::default(),
         tools: Mutex::default(),
+        export_folder: Mutex::default(),
     });
 
     {
@@ -1596,6 +1678,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 "page.ports" => app.set_page("ports".into()),
                 "page.credentials" => app.set_page("credentials".into()),
                 "page.brokers" => app.set_page("brokers".into()),
+                "page.monitor" => app.set_page("monitor".into()),
+                "page.tools" => app.set_page("tools".into()),
+                "page.reports" => app.set_page("reports".into()),
                 "safepay" => call(&app, &state, "safepay.launch", None),
                 "alias.new" => new_alias(&app, &state),
                 other => {
@@ -1662,6 +1747,7 @@ fn main() -> Result<(), slint::PlatformError> {
             match page.as_str() {
                 "monitor" => monitor_page(&app, &state),
                 "tools" => tools_page(&app, &state),
+                "reports" => reports_action(&app, &state, "history", ""),
                 "ports" => ports(&app, &state, "listeners.check", None),
                 "credentials" => credentials(&app, &state, "credentials.get".into(), None),
                 "behaviour" => {
@@ -2209,6 +2295,15 @@ fn main() -> Result<(), slint::PlatformError> {
         app.on_tools_action(move |action, arg| {
             if let Some(app) = weak.upgrade() {
                 tools_action(&app, &state, action.as_str(), arg.as_str());
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let state = Arc::clone(&state);
+        app.on_reports_action(move |action, arg| {
+            if let Some(app) = weak.upgrade() {
+                reports_action(&app, &state, action.as_str(), arg.as_str());
             }
         });
     }

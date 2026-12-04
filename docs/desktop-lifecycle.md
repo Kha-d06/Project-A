@@ -125,6 +125,48 @@ Electron's naming; if a real old install stored them differently, the entry
 is reported `unreadable` with the reason and the old file is kept, so the
 person can enter the password again and nothing is lost.
 
+## Packages (no Electron)
+
+`apps/desktop/scripts/package-native.mjs`. `stage` puts together, in
+`release-native/stage/qalaa`: the background service as a Node single
+executable (`qalaa-daemon`, the bundled `dist/daemon.js` injected into Node
+with postject), the Rust programs (`qalaa-command`, `qalaa-tray`,
+`qalaa-guardian-pet`, `qalaa-scan`, `qalaa-ipc-gate`, `qalaa-dns`), the Linux
+helper scripts, the icon, and `files.json` with every file's SHA-256. Each
+package is made only from that folder, and only after checking the files
+still match `files.json`.
+
+| Package | Installs to | At install | Uninstall |
+| --- | --- | --- | --- |
+| `.deb` | `/opt/qalaa`, menu entry, `/etc/xdg/autostart/qalaa-tray.desktop`, system qalaa:// handler | the tray's first start for each user registers that user's service (systemd user unit, or XDG autostart) and link handler, once | package files removed; a user's leftover unit or autostart entry no longer starts (`ConditionPathExists`, `TryExec`); data kept |
+| portable `.tar.gz` | any folder | `./qalaa-daemon --startup enable-now`, `--integration install` (README) | `--startup remove`, `--integration remove`, delete the folder |
+| Windows `Qalaa-Setup-*.exe` (NSIS, per user, no administrator rights) | `%LOCALAPPDATA%\Programs\Qalaa`, Start menu | `--startup enable-now` (logon task running `qalaa-tray --run-service`), `--integration install` (tray, qalaa://, notification identity), starts the tray | stops Qalaa, removes the task and registry entries and the files; data kept unless the box is ticked |
+| macOS `Qalaa-*.dmg` with `Qalaa.app` | wherever it's copied | the tray is the bundle's program (`LSUIElement`), `CFBundleURLTypes` declares qalaa://; `--startup enable-now`, `--integration install-now` | `--integration remove`, `--startup remove`, delete the app |
+
+On Windows the service (a console program) is started through
+`qalaa-tray --run-service`, a windowed program that runs it with no console
+and puts it in a job that ends with the task. Release builds of the window,
+tray and pet are windowed programs too.
+
+Signing: the staged single executable and the app are signed ad hoc on
+macOS; Developer ID / Authenticode signing is done by the release workflow
+with the release manager's certificates and is not part of these scripts.
+
+## Updates
+
+`core/native-updater.ts`, on the existing signed release manifest
+(`engine/release-verify.ts`): ed25519 signature by a key pinned in the build,
+unexpired, newer only (never a downgrade), the system's file listed; the file
+is downloaded to a `.partial`, capped at the listed size, hashed as it
+arrives and kept only if size and SHA-512 match; checked again just before
+installing. Windows: the verified installer runs silently (it stops,
+replaces and restarts Qalaa); the next start reports installed or failed
+(`update.installed`, shown as a notification). `.deb`: the package manager.
+macOS app and portable Linux: the verified file is downloaded and the
+person installs it (replacing an app in place isn't automatic yet). With no
+pinned key (`RELEASE_KEYS` empty until the signing ceremony) nothing is
+installed; the person is pointed to the release page.
+
 ## One service per user
 
 `daemon.lock` in the data folder is created with O_EXCL before anything else
@@ -174,6 +216,13 @@ The service doesn't log passwords, tokens or file contents.
   scan's notice shown by dunst and reported delivered, invalid links refused,
   a valid link opening SafePay once, `xdg-open qalaa://…` reaching the tray's
   handler, and uninstall removing it all.
+
+- `apps/desktop/test/native-updater.test.ts`: a throwaway ed25519 key signs a
+  test feed; wrong key, expired, older or same version, tampered or oversized
+  file, file changed before install, missing file, package installs.
+- `apps/desktop/test/package-linux.sh`, `package-windows.ps1`,
+  `package-macos.sh`, CI job `desktop-package` on Ubuntu, Windows and macOS
+  runners: the real packages installed, started, upgraded and removed.
 
 ## Measured
 

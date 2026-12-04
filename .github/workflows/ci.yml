@@ -294,6 +294,85 @@ jobs:
         working-directory: apps/desktop
         run: dbus-run-session -- sh -c 'echo -n ci | gnome-keyring-daemon --unlock --components=secrets > /dev/null; node test/legacy-linux.mjs'
 
+  desktop-package:
+    # The native packages on real systems: .deb (install, first login, systemd, upgrade,
+    # uninstall), the per-user Windows installer, and Qalaa.app / .dmg on macOS.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop-native/target
+          key: desktop-package-${{ runner.os }}-${{ hashFiles('apps/desktop-native/Cargo.lock') }}
+      - name: Linux build and session tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev dunst xvfb dbus-x11 xdg-utils
+      - name: Release builds of the native programs
+        working-directory: apps/desktop-native
+        run: cargo build --release --locked -p qalaa-command -p qalaa-tray -p qalaa-guardian-pet -p qalaa-scan -p qalaa-ipc-gate -p qalaa-dns
+      - name: Background service and staging
+        working-directory: apps/desktop
+        run: npm ci && npm run build && node scripts/package-native.mjs stage
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: node scripts/package-native.mjs deb && node scripts/package-native.mjs tar
+      - name: Linux package on a real system
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: xvfb-run -a dbus-run-session -- sh test/package-linux.sh
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        run: |
+          makensis="/c/Program Files (x86)/NSIS/makensis.exe"
+          [ -x "$makensis" ] || choco install nsis -y --no-progress
+          node scripts/package-native.mjs nsis --makensis "C:\Program Files (x86)\NSIS\makensis.exe"
+      - name: Windows installer on a real system
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        shell: pwsh
+        run: ./test/package-windows.ps1
+      - name: macOS app and disk image
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop
+        run: node scripts/package-native.mjs app
+      - name: macOS app on a real system
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop
+        run: sh test/package-macos.sh
+      - name: Checksums of what was built
+        working-directory: apps/desktop/release-native
+        run: |
+          ls -la
+          for f in *.deb *.tar.gz *.exe *.dmg; do [ -f "$f" ] && (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"); done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-packages-${{ runner.os }}
+          path: |
+            apps/desktop/release-native/*.deb
+            apps/desktop/release-native/*.tar.gz
+            apps/desktop/release-native/*.exe
+            apps/desktop/release-native/*.dmg
+            apps/desktop/release-native/stage/qalaa/files.json
+          if-no-files-found: error
+
   thunderbird:
     runs-on: ubuntu-latest
     defaults:

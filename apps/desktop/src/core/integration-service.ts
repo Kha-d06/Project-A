@@ -9,6 +9,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
+  AUMID_KEY,
   SCHEME_KEY,
   TRAY_AGENT_LABEL,
   TRAY_RUN_VALUE,
@@ -144,6 +145,7 @@ export class IntegrationService {
       case "win32":
         await this.run("reg", ["delete", SCHEME_KEY, "/f"]).catch(ignore);
         await this.run("reg", ["delete", RUN_KEY, "/v", TRAY_RUN_VALUE, "/f"]).catch(ignore);
+        await this.run("reg", ["delete", AUMID_KEY, "/f"]).catch(ignore);
         break;
       case "darwin": {
         const domain = `gui/${this.deps.uid ?? process.getuid?.() ?? userInfo().uid}`;

@@ -4,10 +4,14 @@
 //!   qalaa-tray                      the tray icon (started at login)
 //!   qalaa-tray --open-url <link>    a qalaa://safepay link from the browser
 //!   qalaa-tray --notify-test        show one test notification and print what the system said
+//!   qalaa-tray --run-service        run the installed background service with no console window
+//!                                   (Windows login task), and end it if this process is ended
 //!
 //! What to notify about and what SafePay opens is decided by the background
 //! service; this program shows and forwards. Everything it sends goes over
 //! qalaa-ipc with the service's token, like the main window.
+// Release builds on Windows are windowed programs: no console window opens with them.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -54,6 +58,85 @@ fn start_service() -> bool {
         command.creation_flags(0x0800_0000 | 0x0000_0008);
     }
     command.spawn().is_ok()
+}
+
+/// The Windows login task runs this, so the service (a console program) gets no window. The
+/// service is put in a job that ends with this process: ending the task ends the service.
+fn run_service() -> i32 {
+    let Some(daemon) = sibling("qalaa-daemon") else {
+        eprintln!("The Qalaa background service isn't installed next to this program.");
+        return 78;
+    };
+    let mut command = std::process::Command::new(daemon);
+    command
+        .arg("--background")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let Ok(mut child) = command.spawn() else { return 1 };
+    #[cfg(windows)]
+    let _job = kill_with_us(&child);
+    child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
+}
+
+/// A job object that ends the child when this process ends (however it ends).
+#[cfg(windows)]
+fn kill_with_us(child: &std::process::Child) -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    // SAFETY: plain Win32 calls on a job this function creates and the child's own handle; the
+    // job handle is deliberately kept open for the life of this process.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return None;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).ok()?;
+        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size) == 0 {
+            return None;
+        }
+        AssignProcessToJobObject(job, child.as_raw_handle() as _);
+        Some(job)
+    }
+}
+
+/// First start of an installed tray for this user: register the service at login and the
+/// link handler, once. Nothing is registered again after that, so a person who turned
+/// "Start Qalaa when I sign in" off keeps it off.
+fn first_run() {
+    let Some(daemon) = sibling("qalaa-daemon") else { return };
+    let marker = qalaa_ipc::data_dir().join("first-run-done");
+    if marker.exists() {
+        return;
+    }
+    let run = |args: &[&str]| -> Option<serde_json::Value> {
+        let mut command = std::process::Command::new(&daemon);
+        command.args(args).stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let out = command.output().ok()?;
+        serde_json::from_slice(&out.stdout).ok()
+    };
+    let registered = run(&["--startup", "status"]).and_then(|s| s.get("registered").and_then(serde_json::Value::as_bool));
+    if registered == Some(false) {
+        run(&["--startup", "enable-now"]);
+    }
+    run(&["--integration", "install"]);
+    let _ = std::fs::create_dir_all(qalaa_ipc::data_dir());
+    let _ = std::fs::write(marker, b"");
 }
 
 // ---- notifications ------------------------------------------------------------------------
@@ -356,6 +439,8 @@ fn run_tray() -> Result<(), String> {
         builder.with_activation_policy(ActivationPolicy::Accessory);
     }
     let event_loop = builder.build().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    mac_links::install();
     event_loop.set_control_flow(ControlFlow::Wait);
     let menu_proxy = event_loop.create_proxy();
     MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
@@ -369,6 +454,54 @@ fn run_tray() -> Result<(), String> {
 }
 
 // ---- qalaa:// links --------------------------------------------------------------------------
+
+/// macOS: LaunchServices hands qalaa:// links to the bundle's program (this one) as a GetURL
+/// Apple Event, both when it starts it and when it already runs. Each link goes through the
+/// same checks as `--open-url`, on its own thread.
+#[cfg(target_os = "macos")]
+mod mac_links {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{define_class, msg_send, sel, AllocAnyThread};
+    use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
+
+    pub static LINK_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    const GURL: u32 = u32::from_be_bytes(*b"GURL");
+    const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "QalaaLinkHandler"]
+        struct LinkHandler;
+
+        impl LinkHandler {
+            #[unsafe(method(handleGetURL:withReplyEvent:))]
+            fn handle(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+                let link = event.paramDescriptorForKeyword(DIRECT_OBJECT).and_then(|d| d.stringValue()).map(|s| s.to_string());
+                if let Some(link) = link {
+                    std::thread::spawn(move || {
+                        let code = super::open_url(&link);
+                        // A copy started only to deliver this link ends once it's handed over.
+                        if LINK_ONLY.load(std::sync::atomic::Ordering::SeqCst) {
+                            std::process::exit(code);
+                        }
+                    });
+                }
+            }
+        }
+    );
+
+    /// Call once the application object exists, before its event loop runs.
+    pub fn install() {
+        let handler: Retained<LinkHandler> = unsafe { msg_send![LinkHandler::alloc(), init] };
+        let manager = NSAppleEventManager::sharedAppleEventManager();
+        let object: &AnyObject = &handler;
+        // SAFETY: the handler implements the selector with the signature Apple Events expect, and it
+        // is kept alive for the rest of the process below.
+        unsafe { manager.setEventHandler_andSelector_forEventClass_andEventID(object, sel!(handleGetURL:withReplyEvent:), GURL, GURL) };
+        std::mem::forget(handler);
+    }
+}
 
 /// Hands a qalaa://safepay link to the service. Works whether or not the tray or the service
 /// is running: the service is started if it isn't, and the link is kept until it answers.
@@ -416,10 +549,39 @@ fn open_url(link: &str) -> i32 {
     }
 }
 
+/// macOS: wait up to 10 s for a GetURL Apple Event, hand the link over, and end.
+#[cfg(target_os = "macos")]
+fn deliver_link_and_exit() {
+    use winit::application::ApplicationHandler;
+    use winit::event::WindowEvent;
+    use winit::event_loop::{ActiveEventLoop, EventLoop};
+    use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    use winit::window::WindowId;
+
+    struct Waiting;
+    impl ApplicationHandler for Waiting {
+        fn resumed(&mut self, _: &ActiveEventLoop) {}
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    }
+    mac_links::LINK_ONLY.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut builder = EventLoop::builder();
+    builder.with_activation_policy(ActivationPolicy::Accessory);
+    let Ok(event_loop) = builder.build() else { return };
+    mac_links::install();
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(10));
+        std::process::exit(0);
+    });
+    let _ = event_loop.run_app(&mut Waiting);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(at) = args.iter().position(|a| a == "--open-url") {
         std::process::exit(open_url(args.get(at + 1).map_or("", String::as_str)));
+    }
+    if args.iter().any(|a| a == "--run-service") {
+        std::process::exit(run_service());
     }
     if args.iter().any(|a| a == "--notify-test") {
         let (outcome, detail) = deliver(
@@ -435,6 +597,10 @@ fn main() {
     let _lock = match lock::acquire(&lock_path, std::process::id(), lock::process_alive) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
+            // macOS may start a second copy of the bundle just to deliver a qalaa:// link
+            // (as an Apple Event): take it, hand it over, then end.
+            #[cfg(target_os = "macos")]
+            deliver_link_and_exit();
             println!("The Qalaa tray icon is already running.");
             return;
         }
@@ -443,6 +609,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    first_run();
     if let Err(error) = run_tray() {
         eprintln!("The tray icon couldn't start: {error}");
         std::process::exit(1);

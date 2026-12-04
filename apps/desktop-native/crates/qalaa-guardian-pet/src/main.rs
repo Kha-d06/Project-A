@@ -1,5 +1,7 @@
 //! Qalaa Guardian window. Start it after the background service (or the classic
 //! app): `qalaa-guardian-pet [--skin cyber-owl|shield-fox|mini-sentinel] [--lang ar]`.
+// Release builds on Windows are windowed programs: no console window opens with them.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -1,6 +1,8 @@
 //! Qalaa command centre: a native window (no browser engine) over the
 //! background service. Run the service first (`node dist/daemon.js`, or the
 //! classic app, which serves the same protocol).
+// Release builds on Windows are windowed programs: no console window opens with them.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::sync::{Arc, Mutex};
 use std::thread;

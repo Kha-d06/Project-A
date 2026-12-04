@@ -19,11 +19,16 @@ tray-icon = { version = "=0.26.1", default-features = false, features = ["ksni"]
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 winit = "=0.30.13"
 
+# macOS delivers qalaa:// links to the app bundle as an Apple Event (GetURL), not as an argument.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSAppleEventManager", "NSAppleEventDescriptor", "NSString", "objc2-core-services"] }
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects"] }
 
 [lints]
 workspace = true

@@ -60,6 +60,8 @@ export function systemdUnit(command: LaunchCommand): string {
     // At most five starts in five minutes; then systemd stops trying until the next login or a manual start.
     "StartLimitIntervalSec=300",
     "StartLimitBurst=5",
+    // After Qalaa is uninstalled, a user's leftover unit just doesn't start.
+    `ConditionPathExists=${command.program.replace(/%/g, "%%")}`,
     "",
     "[Service]",
     "Type=simple",
@@ -115,6 +117,8 @@ export function autostartEntry(command: LaunchCommand): string {
     "Name=Qalaa background service",
     "Name[ar]=خدمة قلعة في الخلفية",
     `Exec=${[command.program, ...command.args].map(desktopWord).join(" ")}`,
+    // Ignored once the program is gone (uninstalled).
+    `TryExec=${command.program}`,
     "Terminal=false",
     "NoDisplay=true",
     "X-GNOME-Autostart-enabled=true",

@@ -7,7 +7,7 @@
  * What's reported is read back from the system (systemctl, launchctl,
  * schtasks, reg), not assumed from what was written.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -82,6 +82,13 @@ export interface StartupDeps {
   windowsUser?: string;
   uid?: number;
   tmp?: string;
+  /** Starts the service now, detached (mechanisms with no "start" of their own); replaced in tests. */
+  start?: (command: LaunchCommand) => void;
+}
+
+/** Starts a program detached from this process, with no window and no inherited input or output. */
+export function startDetached(command: LaunchCommand): void {
+  spawn(command.program, command.args, { detached: true, stdio: "ignore", windowsHide: true }).unref();
 }
 
 export class StartupService {
@@ -208,6 +215,8 @@ export class StartupService {
         const file = autostartPath(this.home, this.env);
         await mkdir(dirname(file), { recursive: true });
         await atomicWrite(file, autostartEntry(command));
+        // Autostart runs only at the next login; start it now when asked. A second copy just exits.
+        if (startNow) (this.deps.start ?? startDetached)(command);
         return;
       }
       case "launch-agent": {
@@ -237,6 +246,7 @@ export class StartupService {
         } catch {
           // Some Windows setups refuse logon tasks without administrator rights: the Run key needs none.
           await this.run("reg", ["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", windowsCommandLine(command), "/f"]);
+          if (startNow) (this.deps.start ?? startDetached)(command);
         } finally {
           await rm(file, { force: true });
         }

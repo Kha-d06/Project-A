@@ -20,6 +20,9 @@ export const TRAY_AUTOSTART_FILE = "qalaa-tray.desktop";
 export const TRAY_AGENT_LABEL = "app.qalaa.tray";
 export const SCHEME_KEY = "HKCU\\Software\\Classes\\qalaa";
 export const TRAY_RUN_VALUE = "QalaaTray";
+/** Windows shows toasts from an unpackaged program once its AppUserModelID is registered. */
+export const AUMID = "app.qalaa.desktop";
+export const AUMID_KEY = `HKCU\\Software\\Classes\\AppUserModelId\\${AUMID}`;
 
 export function applicationsDir(home: string, env: NodeJS.ProcessEnv): string {
   return join(env.XDG_DATA_HOME || join(home, ".local", "share"), "applications");
@@ -38,6 +41,7 @@ export function urlHandlerEntry(tray: string): string {
     "Name=Qalaa SafePay links",
     "Name[ar]=روابط الدفع الآمن في قلعة",
     `Exec=${desktopWord(tray)} --open-url %u`,
+    `TryExec=${tray}`,
     "MimeType=x-scheme-handler/qalaa;",
     "NoDisplay=true",
     "Terminal=false",
@@ -54,6 +58,7 @@ export function trayAutostartEntry(tray: string): string {
     "Name[ar]=قلعة",
     "Comment=Qalaa tray icon and notifications",
     `Exec=${desktopWord(tray)}`,
+    `TryExec=${tray}`,
     "Terminal=false",
     "NoDisplay=true",
     "X-GNOME-Autostart-enabled=true",
@@ -74,6 +79,9 @@ export function windowsRegistration(tray: string, runKey: string): string[][] {
     ["add", SCHEME_KEY, "/v", "URL Protocol", "/d", "", "/f"],
     ["add", `${SCHEME_KEY}\\shell\\open\\command`, "/ve", "/d", windowsUrlCommand(tray), "/f"],
     ["add", runKey, "/v", TRAY_RUN_VALUE, "/t", "REG_SZ", "/d", windowsArg(tray), "/f"],
+    // The name and icon Windows shows on Qalaa's notifications (qalaa-tray uses this AUMID).
+    ["add", AUMID_KEY, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Qalaa", "/f"],
+    ["add", AUMID_KEY, "/v", "IconUri", "/t", "REG_EXPAND_SZ", "/d", tray.replace(/[^\\]+$/, "qalaa.png"), "/f"],
   ];
 }
 

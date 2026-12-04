@@ -152,6 +152,16 @@ describe("Linux", () => {
     expect(calls).toContainEqual(["systemctl", "--user", "enable", "--now", "qalaa-daemon.service"]);
   });
 
+  it("without a systemd user manager, starts the service now only when asked", async () => {
+    const started: LaunchCommand[] = [];
+    const { run } = fakeRun(() => new Error("no bus"));
+    const service = new StartupService({ platform: "linux", command: simple, home: await temp(), env: {}, run, start: (c) => void started.push(c) });
+    await service.enable();
+    expect(started).toEqual([]);
+    await service.enable({ startNow: true });
+    expect(started).toEqual([simple]);
+  });
+
   it("without a systemd user manager, uses XDG autostart and says it won't restart after a crash", async () => {
     const home = await temp();
     const { run } = fakeRun(() => new Error("Failed to connect to bus"));
@@ -360,4 +370,14 @@ it("startup replies match the fixture the Rust client decodes", async () => {
   };
   if (process.env.UPDATE_FIXTURES) await writeFile(FIXTURE, `${JSON.stringify(fixture, null, 2)}\n`);
   expect(JSON.parse(await readFile(FIXTURE, "utf8"))).toEqual(JSON.parse(JSON.stringify(fixture)));
+});
+
+describe("what a login entry runs", () => {
+  it("the single executable itself, Node and the script in development, and on Windows the windowless launcher", async () => {
+    const { launchCommand } = await import("../src/daemon");
+    expect(launchCommand("/opt/qalaa/qalaa-daemon", undefined, true, "linux", () => true)).toEqual({ program: "/opt/qalaa/qalaa-daemon", args: ["--background"] });
+    expect(launchCommand("/usr/bin/node", "/src/dist/daemon.js", false, "linux", () => true)).toEqual({ program: "/usr/bin/node", args: ["/src/dist/daemon.js", "--background"] });
+    expect(launchCommand("C:\\Qalaa\\qalaa-daemon.exe", undefined, true, "win32", () => true).args).toEqual(["--run-service"]);
+    expect(launchCommand("C:\\Qalaa\\qalaa-daemon.exe", undefined, true, "win32", () => false)).toMatchObject({ args: ["--background"] });
+  });
 });

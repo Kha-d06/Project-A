@@ -19,6 +19,7 @@ import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { acquireInstanceLock } from "./core/instance-lock";
 import { StartupService } from "./core/startup-service";
 import { NotificationService } from "./core/notification-service";
+import { installKind, nativeUpdater, reportPendingUpdate } from "./core/native-updater";
 import { IntegrationService } from "./core/integration-service";
 import { type MigrationReport, migrateLegacySecrets, systemSources } from "./core/legacy-secrets";
 import { MIN_PASSWORD_LENGTH as MIN_BACKUP_PASSWORD } from "./engine/backup";
@@ -40,7 +41,7 @@ import type { AccountService } from "./core/account-service";
 import type { BackupService } from "./core/backup-service";
 import type { ScheduleService } from "./core/schedule-service";
 import type { SettingsService } from "./core/settings-service";
-import { type UpdateService, manifestUpdater } from "./core/update-service";
+import type { UpdateService } from "./core/update-service";
 import { type FeatureEnv, createAccountService, createBackupService, createScheduleService, createSettingsService, createUpdateService, createBrowsingService, createMailService, createPostureService, createPrivacyService, createMonitorService, createToolsService, createUtilitiesService, createReportsService, mailKeychain } from "./core/feature-services";
 import type { ToolsService } from "./core/tools-service";
 import type { UtilitiesService } from "./core/utilities-service";
@@ -348,10 +349,22 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
       await rm(tunnelFile, { force: true });
     },
   });
+  // Signed native updates (core/native-updater.ts): only a release signed by a pinned key, and
+  // only the file the signed manifest lists, is downloaded and installed.
+  const updateDir = join(dataDir, "updates");
   const updates = createUpdateService(
     features,
-    manifestUpdater({ platform: process.platform, version: VERSION, serverUrl: () => settings.serverUrl, development: VERSION === "dev" }),
+    nativeUpdater({
+      kind: VERSION === "dev" ? "development" : installKind(process.platform, process.execPath, isSingleExecutable()),
+      arch: process.arch,
+      version: VERSION,
+      serverUrl: () => settings.serverUrl,
+      dir: updateDir,
+      autoDownload: () => settings.autoUpdate,
+      emit: (event, payload) => emit(event, payload),
+    }),
   );
+  void reportPendingUpdate(updateDir, VERSION, (event, payload) => emit(event, payload)).catch(() => undefined);
   const backups = await createBackupService(features, (event, payload) => emit(event, payload));
   const schedules = createScheduleService(features, {
     silent: () => Boolean(settings.silentUntil && Date.parse(settings.silentUntil) > Date.now()),
@@ -560,7 +573,17 @@ function isSingleExecutable(): boolean {
 }
 
 /** What a login entry runs to start this service: the single executable, or Node and this script. */
-export function launchCommand(execPath: string = process.execPath, script: string | undefined = require.main?.filename, sea: boolean = isSingleExecutable()): LaunchCommand {
+export function launchCommand(
+  execPath: string = process.execPath,
+  script: string | undefined = require.main?.filename,
+  sea: boolean = isSingleExecutable(),
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): LaunchCommand {
+  // Windows: the service is a console program, so the login task runs it through qalaa-tray's
+  // windowless launcher (which also ends it when the task is ended).
+  const launcher = join(dirname(execPath), "qalaa-tray.exe");
+  if (sea && platform === "win32" && exists(launcher)) return { program: launcher, args: ["--run-service"] };
   if (sea || !script) return { program: execPath, args: ["--background"] };
   return { program: execPath, args: [script, "--background"] };
 }

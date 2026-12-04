@@ -94,10 +94,12 @@ describe("the integration service", () => {
     const { run, calls } = fakeRun();
     const service = new IntegrationService({ platform: "win32", tray: win, run });
     await service.install();
-    expect(calls.filter((c) => c[0] === "reg" && c[1] === "add")).toHaveLength(4);
+    expect(calls.filter((c) => c[0] === "reg" && c[1] === "add")).toHaveLength(6);
+    expect(calls).toContainEqual(["reg", "add", "HKCU\\Software\\Classes\\AppUserModelId\\app.qalaa.desktop", "/v", "IconUri", "/t", "REG_EXPAND_SZ", "/d", "C:\\Program Files\\Qalaa\\qalaa.png", "/f"]);
     await service.remove();
     expect(calls).toContainEqual(["reg", "delete", "HKCU\\Software\\Classes\\qalaa", "/f"]);
     expect(calls).toContainEqual(["reg", "delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "QalaaTray", "/f"]);
+    expect(calls).toContainEqual(["reg", "delete", "HKCU\\Software\\Classes\\AppUserModelId\\app.qalaa.desktop", "/f"]);
   });
 
   it.skipIf(spawnSync("xdg-mime", ["--version"]).status !== 0)("Linux, real xdg-mime: the desktop's default for qalaa:// is this handler, until removed", async () => {

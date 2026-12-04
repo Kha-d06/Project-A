@@ -116,6 +116,16 @@ describe("network tools", () => {
     expect((await lookup("bad name;rm", resolver)).error).toMatch(/not a host name/);
   });
 
+  it("gives an empty answer when the DNS server never replies", async () => {
+    const never = () => new Promise<never>(() => undefined);
+    const resolver = { resolve4: never, resolve6: never, resolveMx: never, resolveTxt: never, reverse: never } as unknown as Parameters<typeof lookup>[1];
+    const started = Date.now();
+    const address = await lookup("127.0.0.1", resolver, 50);
+    expect(address).toMatchObject({ reverse: [], addresses: [{ address: "127.0.0.1", class: "loopback" }], error: null });
+    expect((await lookup("example.com", resolver, 50)).error).toMatch(/No records/);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it("reads interface counters", () => {
     const linux = parseNetDevDetail("h1\nh2\n  eth0: 5000 10 1 2 0 0 0 0 3000 8 3 4 0 0 0 0\n");
     expect(linux.get("eth0")).toEqual({ rxBytes: 5000, rxPackets: 10, errors: 4, drops: 6, txBytes: 3000, txPackets: 8 });

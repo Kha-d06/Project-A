@@ -54,13 +54,35 @@ export interface DnsAnswer {
 
 const HOST = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?$/i;
 
-/** Look up a host name (A, AAAA, MX, TXT) or an IP address (reverse lookup). */
-export async function lookup(query: string, resolver: Pick<typeof dns, "resolve4" | "resolve6" | "resolveMx" | "resolveTxt" | "reverse"> = dns): Promise<DnsAnswer> {
+type LookupResolver = Pick<typeof dns, "resolve4" | "resolve6" | "resolveMx" | "resolveTxt" | "reverse">;
+
+/** Each query gives up after 2.5 s and one retry; the system resolver alone can wait far longer. */
+let limitedResolver: LookupResolver | null = null;
+function defaultResolver(): LookupResolver {
+  return (limitedResolver ??= new dns.Resolver({ timeout: 2_500, tries: 2 }));
+}
+
+/** The query's answer, or `fallback` once `ms` have passed. */
+function within<T>(query: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+    timer.unref();
+  });
+  return Promise.race([query.catch(() => fallback), late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Look up a host name (A, AAAA, MX, TXT) or an IP address (reverse lookup).
+ * Every query stops after `deadlineMs`, so an unresponsive DNS server gives
+ * an empty answer rather than a lookup that never returns.
+ */
+export async function lookup(query: string, resolver: LookupResolver = defaultResolver(), deadlineMs = 8_000): Promise<DnsAnswer> {
   const q = query.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
   const answer: DnsAnswer = { query: q, addresses: [], reverse: [], mx: [], txt: [], error: null };
   if (isIP(q)) {
     answer.addresses.push({ address: q, family: isIP(q) as 4 | 6, class: classifyIp(q) });
-    answer.reverse = await resolver.reverse(q).catch(() => []);
+    answer.reverse = await within(resolver.reverse(q), deadlineMs, [] as string[]);
     return answer;
   }
   if (!HOST.test(q)) {
@@ -68,10 +90,10 @@ export async function lookup(query: string, resolver: Pick<typeof dns, "resolve4
     return answer;
   }
   const [a, aaaa, mx, txt] = await Promise.all([
-    resolver.resolve4(q).catch(() => [] as string[]),
-    resolver.resolve6(q).catch(() => [] as string[]),
-    resolver.resolveMx(q).catch(() => [] as { exchange: string; priority: number }[]),
-    resolver.resolveTxt(q).catch(() => [] as string[][]),
+    within(resolver.resolve4(q), deadlineMs, [] as string[]),
+    within(resolver.resolve6(q), deadlineMs, [] as string[]),
+    within(resolver.resolveMx(q), deadlineMs, [] as { exchange: string; priority: number }[]),
+    within(resolver.resolveTxt(q), deadlineMs, [] as string[][]),
   ]);
   answer.addresses = [...a.map((x) => ({ address: x, family: 4 as const, class: classifyIp(x) })), ...aaaa.map((x) => ({ address: x, family: 6 as const, class: classifyIp(x) }))];
   answer.mx = mx.sort((x, y) => x.priority - y.priority);

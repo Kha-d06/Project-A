@@ -1,0 +1,29 @@
+{
+  "systemd": {
+    "mechanism": "systemd-user",
+    "reason": null,
+    "restartsAfterCrash": true,
+    "supported": true,
+    "registered": true,
+    "enabled": true,
+    "current": true
+  },
+  "autostart": {
+    "mechanism": "xdg-autostart",
+    "reason": null,
+    "restartsAfterCrash": false,
+    "supported": true,
+    "registered": true,
+    "enabled": true,
+    "current": true
+  },
+  "unsupported": {
+    "mechanism": null,
+    "reason": "Starting at login isn't available on this system.",
+    "restartsAfterCrash": false,
+    "supported": false,
+    "registered": false,
+    "enabled": false,
+    "current": false
+  }
+}

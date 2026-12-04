@@ -756,6 +756,7 @@ fn command_centre_interface() {
         updates: serde_json::from_value(set_json["updates"].clone()).expect("updates"),
         backup: serde_json::from_value(set_json["backup"].clone()).expect("backup"),
         remote: None,
+        startup: None,
     };
     let set_now = parse_iso("2026-11-30T09:00:00Z").expect("time");
     app.window().set_size(slint::LogicalSize::new(1100.0, 6000.0));

@@ -239,6 +239,30 @@ jobs:
         shell: bash
         run: npx vitest run test/clipboard-windows.test.ts
 
+  desktop-lifecycle-os:
+    # Start at login on real systems: systemd user manager, launchd, Task Scheduler.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Register, start, duplicate start, crash restart, turn off, remove
+        run: node test/lifecycle-os.mjs
+
   thunderbird:
     runs-on: ubuntu-latest
     defaults:

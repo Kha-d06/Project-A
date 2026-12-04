@@ -13,6 +13,7 @@ import type { KeyboardService } from "./keyboard-service";
 import type { ListenerService } from "./listener-service";
 import type { SafeDnsService } from "./safe-dns-service";
 import type { SafePayService } from "./safepay-service";
+import type { StartupService } from "./startup-service";
 import type { SandboxService } from "./sandbox-service";
 import type { ScanEngineService } from "./scan-engine-service";
 import type { NetworkService } from "./network-service";
@@ -94,6 +95,7 @@ export interface CoreHost {
   utilities?: UtilitiesService;
   reports?: ReportsService;
   remote?: RemoteService;
+  startup?: StartupService;
 }
 
 export type Handler = (params: unknown) => Promise<unknown>;
@@ -204,6 +206,13 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
     "tools.apps": async () => need(host.utilities, "The installed programs list").apps(),
     "tools.process_check": async () => need(host.utilities, "The running programs check").processCheck(),
     "remote.get": async () => need(host.remote, "Scans from your Qalaa account").status(),
+    "startup.get": async () => need(host.startup, "Starting at login").status(),
+    "startup.set": async (params) => {
+      const enabled = (params as { enabled?: unknown } | null | undefined)?.enabled;
+      if (typeof enabled !== "boolean") throw new IpcError("bad_params", "Say whether to start at login (enabled: true or false).");
+      const startup = need(host.startup, "Starting at login");
+      return enabled ? startup.enable() : startup.disable();
+    },
     "reports.history": async (params) => need(host.reports, "History and reports").history(params),
     "reports.export": async (params) => need(host.reports, "History and reports").export(params),
     "monitor.get": async () => need(host.monitor, "The system monitor").status(),

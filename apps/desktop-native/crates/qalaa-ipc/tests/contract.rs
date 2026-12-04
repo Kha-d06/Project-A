@@ -444,3 +444,17 @@ fn system_tools_fixture_decodes_and_round_trips() {
     assert_eq!(interfaces.interfaces[0].drops, Some(2));
     assert_eq!(json["silent"]["silentUntil"], "2026-12-04T12:00:00.000Z");
 }
+
+#[test]
+fn startup_fixture_decodes_and_round_trips() {
+    use qalaa_ipc::StartupStatus;
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/startup.json")).expect("json");
+    for key in ["systemd", "autostart", "unsupported"] {
+        let status: StartupStatus = serde_json::from_value(json[key].clone()).expect(key);
+        assert_eq!(serde_json::to_value(&status).expect("encodes"), json[key], "{key} round-trips");
+    }
+    let systemd: StartupStatus = serde_json::from_value(json["systemd"].clone()).expect("systemd");
+    assert!(systemd.enabled && systemd.restarts_after_crash);
+    let unsupported: StartupStatus = serde_json::from_value(json["unsupported"].clone()).expect("unsupported");
+    assert!(!unsupported.supported && unsupported.mechanism.is_none() && unsupported.reason.is_some());
+}

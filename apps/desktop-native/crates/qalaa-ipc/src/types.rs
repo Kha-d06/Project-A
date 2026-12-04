@@ -1494,6 +1494,23 @@ pub struct RemoteStatus {
     pub activity: Vec<RemoteActivity>,
 }
 
+/// `startup.get` / `startup.set`: starting the background service at login, read back from the
+/// system (systemd user unit, XDG autostart, LaunchAgent, Task Scheduler or the Run key).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupStatus {
+    pub supported: bool,
+    /// systemd-user, xdg-autostart, launch-agent, task-scheduler or run-key; None where unsupported.
+    pub mechanism: Option<String>,
+    pub registered: bool,
+    pub enabled: bool,
+    /// The entry starts this installation.
+    pub current: bool,
+    /// The system restarts the service after a crash with this mechanism.
+    pub restarts_after_crash: bool,
+    pub reason: Option<String>,
+}
+
 /// A physical disk (`tools.storage`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

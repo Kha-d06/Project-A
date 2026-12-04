@@ -1744,6 +1744,8 @@ pub struct SettingsData {
     pub backup: BackupStatus,
     /// `remote.get`; None from a service that doesn't answer it.
     pub remote: Option<qalaa_ipc::RemoteStatus>,
+    /// `startup.get`; None from a service that doesn't answer it.
+    pub startup: Option<qalaa_ipc::StartupStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1865,6 +1867,22 @@ pub fn settings_view(data: &SettingsData, now: i64, lang: Lang) -> SettingsPageV
     ];
     if a.linked {
         toggles.push(toggle("allowRemote", s.allow_remote, a.remote_agent));
+    }
+    if let Some(startup) = &data.startup {
+        // Says what the system does after a crash, and why it can't be turned on where it can't.
+        let hint = match (&startup.reason, startup.supported, startup.restarts_after_crash) {
+            (Some(reason), _, _) => reason.clone(),
+            (None, true, true) => t(lang, "set.startAtLogin_hint").to_owned(),
+            (None, true, false) => t(lang, "set.startAtLogin_hint_norestart").to_owned(),
+            (None, false, _) => t(lang, "set.startAtLogin_unsupported").to_owned(),
+        };
+        toggles.push(ToggleView {
+            key: "startAtLogin".into(),
+            label: t(lang, "set.startAtLogin").into(),
+            hint,
+            on: startup.enabled,
+            available: startup.supported,
+        });
     }
     let account = match (&a.email, &a.server) {
         (Some(email), Some(server)) if a.linked => fill(lang, "acct.linked", &[("email", email.clone()), ("server", server.clone())]),
@@ -2021,6 +2039,15 @@ pub fn settings_change(action: &str, index: i32, text: &str) -> Option<serde_jso
         "server" => Some(json!({ "serverUrl": text.trim() })),
         "keep" => text.trim().parse::<u32>().ok().map(|n| json!({ "backupKeep": n })),
         _ => None,
+    }
+}
+
+/// The request a Settings switch sends: start at login has its own method; the rest are settings.
+pub fn toggle_request(key: &str, on: bool) -> (&'static str, serde_json::Value) {
+    if key == "startAtLogin" {
+        ("startup.set", serde_json::json!({ "enabled": on }))
+    } else {
+        ("settings.update", serde_json::json!({ key: on }))
     }
 }
 
@@ -2718,7 +2745,40 @@ mod tests {
             updates: serde_json::from_value(json["updates"].clone()).expect("updates"),
             backup: serde_json::from_value(json["backup"].clone()).expect("backup"),
             remote: None,
+            startup: None,
         }
+    }
+
+    #[test]
+    fn start_at_login_switch_reads_the_system_and_sends_its_own_method() {
+        let json: serde_json::Value = serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/startup.json")).expect("fixture");
+        let now = parse_iso("2026-11-30T09:00:00.000Z").expect("now");
+        let mut data = settings_fixture();
+        assert!(settings_view(&data, now, Lang::En).toggles.iter().all(|t| t.key != "startAtLogin"));
+        for (key, on, available, hint) in [
+            ("systemd", true, true, "The system starts it again"),
+            ("autostart", true, true, "isn't restarted automatically"),
+            ("unsupported", false, false, "isn't available on this system"),
+        ] {
+            data.startup = Some(serde_json::from_value(json[key].clone()).expect(key));
+            let view = settings_view(&data, now, Lang::En);
+            let toggle = view.toggles.iter().find(|t| t.key == "startAtLogin").expect("toggle");
+            assert_eq!((toggle.on, toggle.available), (on, available), "{key}");
+            assert!(toggle.hint.contains(hint), "{key}: {}", toggle.hint);
+            let ar = settings_view(&data, now, Lang::Ar);
+            assert!(ar
+                .toggles
+                .iter()
+                .any(|t| t.key == "startAtLogin" && t.label == "تشغيل قلعة عند تسجيل الدخول"));
+        }
+        assert_eq!(
+            toggle_request("startAtLogin", false),
+            ("startup.set", serde_json::json!({ "enabled": false }))
+        );
+        assert_eq!(
+            toggle_request("cloudLookup", true),
+            ("settings.update", serde_json::json!({ "cloudLookup": true }))
+        );
     }
 
     #[test]

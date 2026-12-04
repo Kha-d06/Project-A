@@ -9,11 +9,15 @@
  *   node dist/daemon.js            # or the packaged single executable
  *   QALAA_DATA_DIR=… QALAA_IPC_ENDPOINT=… node dist/daemon.js   # tests
  */
-import { readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { startBackgroundLog } from "./core/daemon-log";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 
 import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
+import { acquireInstanceLock } from "./core/instance-lock";
+import { StartupService } from "./core/startup-service";
+import { EXIT_CONFIG, type LaunchCommand } from "./engine/startup";
 import { AliasService } from "./core/alias-service";
 import { BrokerService } from "./core/broker-service";
 import { ClipboardService, POLL_MS } from "./core/clipboard-service";
@@ -90,7 +94,7 @@ async function mtime(file: string): Promise<string | null> {
   }
 }
 
-export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService; remote: RemoteService }> {
+export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): Promise<CoreHost & { settings: () => DesktopSettings; listeners: ListenerService; keyboards: KeyboardService; safeDns: SafeDnsService; clipboard: ClipboardService; credentials: CredentialGuardService; safePay: SafePayService; aliases: AliasService; brokers: BrokerService; scanEngine: ScanEngineService; behaviour: BehaviourService; protection: ProtectionService; network: NetworkService; vpn: VpnService; posture: PostureService; integrity: IntegrityMonitor; privacy: PrivacyService; mail: MailService; browsing: BrowsingService; preferences: SettingsService; account: AccountService; updates: UpdateService; backups: BackupService; schedules: ScheduleService; monitor: MonitorService; tools: ToolsService; utilities: UtilitiesService; reports: ReportsService; remote: RemoteService; startup: StartupService }> {
   const settingsFile = join(dataDir, "settings.json");
   const historyFile = join(dataDir, "history.json");
   let settings = await loadSettings(settingsFile, defaultSettings(join(homedir(), "Downloads"), [], hostname().slice(0, 80) || "This computer"));
@@ -457,6 +461,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     utilities,
     reports,
     remote,
+    startup: new StartupService({ platform: process.platform, command: launchCommand() }),
     async homeInput(): Promise<HomeInput> {
       const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
       return {
@@ -509,8 +514,34 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
   };
 }
 
+/** True inside the packaged single executable (Node SEA), where there's no separate script. */
+function isSingleExecutable(): boolean {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return (require("node:sea") as { isSea(): boolean }).isSea();
+  } catch {
+    return false;
+  }
+}
+
+/** What a login entry runs to start this service: the single executable, or Node and this script. */
+export function launchCommand(execPath: string = process.execPath, script: string | undefined = require.main?.filename, sea: boolean = isSingleExecutable()): LaunchCommand {
+  if (sea || !script) return { program: execPath, args: ["--background"] };
+  return { program: execPath, args: [script, "--background"] };
+}
+
+/** Exit codes: 0 also when another service already runs, so a login entry doesn't restart in a loop. */
+class ConfigError extends Error {}
+
 export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   const dataDir = dataDirFor(process.platform, env);
+  // One service per user, decided before anything starts watching or writing.
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const lock = await acquireInstanceLock(join(dataDir, "daemon.lock"));
+  if (!lock) {
+    console.log("Another Qalaa background service is already running.");
+    return null;
+  }
   let server: Awaited<ReturnType<typeof startIpcServer>> | null = null;
   const emit: Emit = (event, payload) => server?.broadcast(event, payload);
   const host = await createDaemonHost(dataDir, emit);
@@ -518,11 +549,21 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   // Packaged installs ship qalaa-ipc-gate and must use it; a development run without it
   // listens with Node, where requests that lower protection are refused.
   const gate = await findIpcGate(env);
-  server = await startIpcServer(ipcPaths(process.platform, env, dataDir), handlers, { version: host.version }, {
-    gate,
-    requireGate: env.QALAA_REQUIRE_IPC_GATE === "1" || isPackagedRuntime(),
-    onSecurityEvent: (e) => console.warn(`ipc: ${e.kind} ${JSON.stringify(e.detail)}`),
-  });
+  const requireGate = env.QALAA_REQUIRE_IPC_GATE === "1" || isPackagedRuntime() || isSingleExecutable();
+  if (!gate && requireGate) {
+    await lock.release();
+    throw new ConfigError("The background service's secure listener (qalaa-ipc-gate) is missing, so it won't accept connections. Reinstall Qalaa.");
+  }
+  try {
+    server = await startIpcServer(ipcPaths(process.platform, env, dataDir), handlers, { version: host.version }, {
+      gate,
+      requireGate,
+      onSecurityEvent: (e) => console.warn(`ipc: ${e.kind} ${JSON.stringify(e.detail)}`),
+    });
+  } catch (error) {
+    await lock.release();
+    throw error;
+  }
   if (server.mode === "node") console.warn("ipc: qalaa-ipc-gate not found; callers are unverified and protection can't be lowered over IPC.");
   // New listening ports: checked every minute; the first check only records what's there.
   const checkListeners = () => void host.listeners.check().then((fresh) => (fresh.length ? handlers["home.get"]?.(undefined).then((m) => emit("home.changed", m)) : undefined)).catch(() => undefined);
@@ -565,19 +606,70 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   const checkCredentials = () => void host.credentials.poll().then((found) => (found.length ? handlers["home.get"]?.(undefined).then((m) => emit("home.changed", m)) : undefined)).catch(() => undefined);
   if (host.credentials.isSupported()) setInterval(checkCredentials, credentialPollMs(process.platform)).unref();
   setInterval(() => void host.safeDns.refreshDomains().catch(() => undefined), 60 * 60 * 1000).unref();
+  // A login entry left by an installation in another folder now starts this one.
+  void host.startup.repair().then((fixed) => fixed && console.log("Start at login now points to this installation.")).catch(() => undefined);
+  let stopping = false;
   const stop = () => {
+    if (stopping) return;
+    stopping = true;
     host.remote.stop();
-    void server?.close().then(() => process.exit(0));
+    // Exit even if closing hangs (shutdown and logout give a few seconds at most).
+    setTimeout(() => process.exit(0), 5_000).unref();
+    void (server?.close() ?? Promise.resolve()).finally(() => lock.release().finally(() => process.exit(0)));
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  // Windows sends this on logoff and shutdown to console programs.
+  process.on("SIGHUP", stop);
+  process.on("exit", () => {
+    // Last resort when something called process.exit(): the lock must not outlive us.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fs = require("node:fs") as typeof import("node:fs");
+      if (fs.readFileSync(lock.file, "utf8").startsWith(`${process.pid} `)) fs.rmSync(lock.file, { force: true });
+    } catch {
+      /* already gone */
+    }
+  });
   console.log("Qalaa background service ready.");
   return server;
 }
 
-if (require.main === module) {
-  runDaemon().catch((error: unknown) => {
+/** `--startup enable|enable-now|disable|remove|status`: for installers and troubleshooting; prints JSON. */
+async function startupCommand(action: string): Promise<number> {
+  const startup = new StartupService({ platform: process.platform, command: launchCommand() });
+  const actions: Record<string, () => Promise<unknown>> = {
+    enable: () => startup.enable(),
+    "enable-now": () => startup.enable({ startNow: true }),
+    disable: () => startup.disable(),
+    remove: () => startup.remove(),
+    status: () => startup.status(),
+  };
+  const act = actions[action];
+  if (!act) {
+    console.error(`Unknown --startup action "${action}". Use enable, enable-now, disable, remove or status.`);
+    return 2;
+  }
+  try {
+    console.log(JSON.stringify(await act(), null, 2));
+    return 0;
+  } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
-  });
+    return 1;
+  }
+}
+
+if (require.main === module || isSingleExecutable()) {
+  // A single executable also gets its own path as argv[1], so arguments start at 2 either way.
+  const argv = process.argv.slice(2);
+  const startupAt = argv.indexOf("--startup");
+  if (startupAt >= 0) {
+    void startupCommand(argv[startupAt + 1] ?? "").then((code) => process.exit(code));
+  } else {
+    if (argv.includes("--background")) startBackgroundLog(dataDirFor(process.platform, process.env));
+    runDaemon().catch((error: unknown) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(error instanceof ConfigError ? EXIT_CONFIG : 1);
+    });
+  }
 }

@@ -69,6 +69,8 @@ const TOGGLES = new Set([
   "privacy.lock",
   "privacy.watch",
   "safedns.adblock",
+  // Not starting at login means no protection until the app is opened by hand.
+  "startup.set",
 ]);
 
 function booleansIn(value: unknown, depth = 0): boolean[] {

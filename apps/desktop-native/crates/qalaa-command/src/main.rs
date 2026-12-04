@@ -21,7 +21,9 @@ use qalaa_command::view::{
     filter_palette, home_view, inspector_text, mail_view, network_progress_text, network_view, palette_entries, ports_view, posture_view,
     privacy_view, progress_text, protection_view, quarantine_view, scan_view, system_view, vpn_view, PaletteEntry,
 };
-use qalaa_command::view::{backup_progress_text, backup_result_text, schedule_params, settings_change, settings_view, SettingsData};
+use qalaa_command::view::{
+    backup_progress_text, backup_result_text, schedule_params, settings_change, settings_view, toggle_request, SettingsData,
+};
 use qalaa_command::{
     apply_home, now_secs, set_behaviour, set_brokers, set_browsing, set_credentials, set_deep, set_language, set_mail, set_network,
     set_offline, set_palette, set_ports, set_posture, set_privacy, set_protection, set_protection_system, set_quarantine, set_sandbox,
@@ -557,6 +559,7 @@ fn settings_data(c: &mut Client<Stream>) -> Result<SettingsData, IpcError> {
         updates: c.call::<UpdateStatus>("updates.get", None)?,
         backup: c.call::<BackupStatus>("backup.get", None)?,
         remote: c.call::<qalaa_ipc::RemoteStatus>("remote.get", None).ok(),
+        startup: c.call::<qalaa_ipc::StartupStatus>("startup.get", None).ok(),
     })
 }
 
@@ -675,7 +678,10 @@ fn settings_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
     }
     match action {
         "keep" => app.set_notice(t(state.lang(), "set.keep").into()),
-        "on" | "off" => update(json!({ arg: action == "on" })),
+        "on" | "off" => {
+            let (method, params) = toggle_request(arg, action == "on");
+            settings_call(app, state, method, Some(params), |_| {});
+        }
         "scan-schedule" => update(json!({
             "scanSchedule": schedule_params(app.get_set_scan_freq(), app.get_set_scan_day(), app.get_set_scan_hour())
         })),

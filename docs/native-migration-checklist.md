@@ -19,7 +19,7 @@ accessible labels, loading, empty, error, unsupported and success states).
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| tar audit finding (QA-30) | Blocked / Pending until 12 Dec 2026 | Fixed only in tar ≥ 8.0.2, published 28 Nov 2026; the two-week rule allows it from 12 Dec. Dev dependency of electron-builder only; `npm audit --omit=dev`: 0. Recorded in `docs/security-audit.md`. |
+| tar audit finding (QA-30) | Blocked / Pending until 12 Dec 2026 | Re-checked 4 Dec 2026: `npm audit --audit-level=high` reports `tar <=8.0.1` (high) through electron-builder only (app-builder-lib, node-gyp; installed 7.5.23). Patched releases 8.0.2–8.1.2 were all published 28 Nov – 3 Dec 2026, so none meets the 14-day rule; 8.0.2 qualifies from 12 Dec 2026 06:01 UTC and is a 7 → 8 major jump. No pin, override or threshold change made. Removing Electron (Phase 3) removes electron-builder and this path. `npm audit --omit=dev`: 0. |
 | cross-spawn (QA-28) | Blocked / Pending until 12 Dec 2026 | Fixed versions published 28–29 Nov 2026. Override not added. |
 | macOS attack-simulation cancellation (`f762a36`) | Infrastructure cancellation | Job had no runner and no steps; GitHub annotation: "The job was not acquired by Runner of type hosted even after multiple attempts" (15 min acquisition window). Same on 1 Dec for `desktop-native-compile (macos-latest)`. Re-run (CI run 46912842299, attempt 2, 4 Dec 2026): `attack-desktop-os (macos-latest)` passed in under 2 minutes. Verified in CI. |
 

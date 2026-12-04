@@ -55,7 +55,9 @@ describe.runIf(process.platform === "win32" && gate)("qalaa-ipc-gate on Windows"
     socket.destroy();
   });
 
-  it("the pipe's ACL grants only the current user", async () => {
+  // Reads the ACL with a cold PowerShell start: 2.1 s on one CI run, 6.6 s on another, past
+  // Vitest's 5 s default. The assertions are unchanged.
+  it("the pipe's ACL grants only the current user", { timeout: 30_000 }, async () => {
     const { paths } = await start();
     const name = paths.endpoint.replace(/^\\\\\.\\pipe\\/, "");
     const script = `$acl = [System.IO.Directory]::GetAccessControl('\\\\.\\pipe\\${name}'); $acl.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value + '|' + $_.AccessControlType + '|' + $_.FileSystemRights }; 'OWNER|' + $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; 'ME|' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value`;

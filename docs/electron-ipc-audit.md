@@ -21,13 +21,16 @@ same change, with tests and native views:
 
 The classic `settings` channel takes many keys at once. Checked key by key
 against the core services, three protection features turned out to run only
-in the classic window, so they are open, and block Electron removal:
+in the classic window. They now run in the background service too
+(`core/protection-service.ts`, same engine watchers):
 
-| Setting | Classic behaviour | Status in the background service |
+| Setting | Classic behaviour | Background service |
 | --- | --- | --- |
-| `scanRemovable` | Scans a drive when it is connected | Open: no removable-drive watcher, no setter |
-| `watchSystemChanges` | Linux/macOS: watches program drop folders and startup locations, logs and alerts on new entries | Open: no watchers, no setter |
-| `autoQuarantine` | Moves malicious files found by automatic scans to quarantine | Honoured (`scan-service.ts`), but no qalaa-ipc setter |
+| `scanRemovable` | Scans a drive when it is connected | `protection.removable`; drives always noted in the log, scanned through the shared scan service when on; `alert` `removable` |
+| `watchSystemChanges` | Linux/macOS: watches program drop folders and startup locations, logs and alerts on new entries | `protection.system_watch`; dropped programs scanned and listed only when not clean; new startup entries logged and announced (`alert` `startup`) |
+| `autoQuarantine` | Moves malicious files found by automatic scans to quarantine | `protection.auto_quarantine` (already honoured by `scan-service.ts`) |
+
+Turning any of the three off needs a verified caller (`authorize.ts` toggles).
 
 `clipboardTtl` has no control in the classic window either, so it is not a
 parity gap.

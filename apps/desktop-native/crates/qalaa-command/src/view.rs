@@ -49,6 +49,36 @@ pub struct HomeView {
     pub silent: String,
 }
 
+/// What a drive or startup alert says on the notice line; None for other alerts.
+pub fn alert_notice(payload: &serde_json::Value, lang: Lang) -> Option<String> {
+    let text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let count = |key: &str| payload.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0).to_string();
+    match payload.get("kind").and_then(serde_json::Value::as_str)? {
+        "removable" if payload.get("threats").and_then(serde_json::Value::as_u64).unwrap_or(0) > 0 => Some(fill(
+            lang,
+            "alert.drive_threats",
+            &[("mount", text("mount")), ("n", count("threats"))],
+        )),
+        "removable" => Some(fill(
+            lang,
+            "alert.drive_clean",
+            &[("mount", text("mount")), ("n", count("scanned"))],
+        )),
+        "startup" => {
+            let warned = payload
+                .get("warnings")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|w| !w.is_empty());
+            Some(fill(
+                lang,
+                if warned { "alert.startup_suspicious" } else { "alert.startup_new" },
+                &[("name", text("name"))],
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// "Silent mode is on for about 2 hours more." or "Silent mode is off."
 pub fn silent_text(until: Option<&str>, now: i64, lang: Lang) -> String {
     let left = until.and_then(parse_iso).map_or(0, |end| end - now);
@@ -767,7 +797,8 @@ pub fn quarantine_view(items: &[QuarantineItem], now: i64, lang: Lang) -> Vec<Qu
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProtectionPageView {
-    /// realtime, onaccess, ransomware, decoys, terminal (in that order; terminal only off Windows).
+    /// realtime, onaccess, ransomware, decoys, drives, systemwatch, autoquarantine, terminal (in that
+    /// order; system-change watching and terminal only off Windows).
     pub toggles: Vec<ToggleView>,
     pub folders: Vec<String>,
     /// Folders watched for new files (usually Downloads).
@@ -830,6 +861,29 @@ pub fn protection_view(status: &ProtectionStatus, now: i64, lang: Lang) -> Prote
         hint: fill(lang, "prot.decoys_hint", &[("n", rw.decoy_count.to_string())]),
         on: rw.decoys,
         available: rw.on,
+    });
+    toggles.push(ToggleView {
+        key: "drives".into(),
+        label: t(lang, "prot.drives").into(),
+        hint: t(lang, "prot.drives_hint").into(),
+        on: status.drives.scan,
+        available: true,
+    });
+    if status.system_watch.supported {
+        toggles.push(ToggleView {
+            key: "systemwatch".into(),
+            label: t(lang, "prot.systemwatch").into(),
+            hint: t(lang, "prot.systemwatch_hint").into(),
+            on: status.system_watch.on,
+            available: true,
+        });
+    }
+    toggles.push(ToggleView {
+        key: "autoquarantine".into(),
+        label: t(lang, "prot.autoquarantine").into(),
+        hint: t(lang, "prot.autoquarantine_hint").into(),
+        on: status.auto_quarantine,
+        available: true,
     });
     if status.terminal.supported {
         let shells: Vec<String> = status
@@ -2259,7 +2313,24 @@ mod tests {
         let now = parse_iso("2026-11-25T12:30:00Z").expect("time");
         let view = protection_view(&linux, now, Lang::En);
         let keys: Vec<&str> = view.toggles.iter().map(|t| t.key.as_str()).collect();
-        assert_eq!(keys, ["realtime", "onaccess", "ransomware", "decoys", "terminal"]);
+        assert_eq!(
+            keys,
+            [
+                "realtime",
+                "onaccess",
+                "ransomware",
+                "decoys",
+                "drives",
+                "systemwatch",
+                "autoquarantine",
+                "terminal"
+            ]
+        );
+        assert!(view
+            .toggles
+            .iter()
+            .filter(|t| ["drives", "systemwatch", "autoquarantine"].contains(&t.key.as_str()))
+            .all(|t| t.on));
         assert!(view.toggles.iter().all(|t| t.available));
         assert_eq!(view.toggles[0].hint, "Checks each new file in: /home/me/Downloads");
         assert_eq!(view.halted[0].id, "4242");
@@ -2269,6 +2340,9 @@ mod tests {
 
         let windows: qalaa_ipc::ProtectionStatus = serde_json::from_value(json["windows"].clone()).expect("windows");
         let view = protection_view(&windows, now, Lang::En);
+        // No system-change watching on Windows; drives and automatic quarantine are offered.
+        let win_keys: Vec<&str> = view.toggles.iter().map(|t| t.key.as_str()).collect();
+        assert!(!win_keys.contains(&"systemwatch") && win_keys.contains(&"drives") && win_keys.contains(&"autoquarantine"));
         // No terminal protection on Windows; on-access is Linux only and says so.
         assert!(!view.toggles.iter().any(|t| t.key == "terminal"));
         let onaccess = view.toggles.iter().find(|t| t.key == "onaccess").expect("onaccess");
@@ -2679,6 +2753,26 @@ mod tests {
         assert_eq!(ar.scan.next, "التالي: خلال 6 يوم");
         assert!(ar.account.contains("me@example.com"));
         assert!(!format!("{view:?}{ar:?}").to_lowercase().contains(" safe"));
+    }
+
+    #[test]
+    fn drive_and_startup_alerts_say_what_happened() {
+        let drive = serde_json::json!({ "kind": "removable", "mount": "/media/me/USB", "scanned": 12, "threats": 1 });
+        assert_eq!(
+            alert_notice(&drive, Lang::En).as_deref(),
+            Some("1 threat(s) found on /media/me/USB. See Scan for the files.")
+        );
+        let clean = serde_json::json!({ "kind": "removable", "mount": "/media/me/USB", "scanned": 12, "threats": 0 });
+        assert_eq!(
+            alert_notice(&clean, Lang::En).as_deref(),
+            Some("/media/me/USB checked: 12 files, no known threats.")
+        );
+        let startup = serde_json::json!({ "kind": "startup", "name": "upd.desktop", "command": "/tmp/x", "warnings": ["Runs from a temporary folder"] });
+        assert!(alert_notice(&startup, Lang::En)
+            .expect("startup")
+            .starts_with("Suspicious startup entry: upd.desktop."));
+        assert_ne!(alert_notice(&startup, Lang::Ar), alert_notice(&startup, Lang::En));
+        assert_eq!(alert_notice(&serde_json::json!({ "kind": "vpn" }), Lang::En), None);
     }
 
     #[test]

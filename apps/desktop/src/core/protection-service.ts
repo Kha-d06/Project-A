@@ -41,6 +41,12 @@ export interface HaltedProcess {
 export const MAX_WATCH_FOLDERS = 20;
 
 export interface ProtectionSettings {
+  /** Scan a drive when it is connected. */
+  scanRemovable: boolean;
+  /** Linux and macOS: watch program drop folders and startup locations. */
+  watchSystemChanges: boolean;
+  /** Move malicious files that automatic scans find to quarantine. */
+  autoQuarantine: boolean;
   watchEnabled: boolean;
   watchFolders: string[];
   ransomwareWatch: boolean;
@@ -55,6 +61,10 @@ export interface ProtectionStatus {
   ransomware: { on: boolean; decoys: boolean; decoyCount: number; folders: string[]; lastAlert: (RansomwareAlert & { at: string }) | null; halted: HaltedProcess[] };
   onAccess: { supported: boolean; on: boolean; state: OnAccessState; manageable: boolean; responder: boolean };
   cfa: { supported: boolean; state: CfaState; folders: string[]; allowedApps: string[] } | null;
+  /** Drives are always noticed; `scan` says whether they are also scanned. */
+  drives: { scan: boolean };
+  systemWatch: { supported: boolean; on: boolean };
+  autoQuarantine: boolean;
   terminal: { supported: boolean; command: string | null; shells: { shell: string; enabled: boolean }[] };
 }
 
@@ -112,7 +122,29 @@ export interface ProtectionDeps {
   acceptChanged?: (files: string[]) => Promise<void>;
   wifi: () => Promise<WifiStatus>;
   updates: () => Promise<{ updates: PendingUpdate[]; source: string } | null>;
+  /** Drives and system changes (engine/protection.ts watchers). Absent: not watched here. */
+  system?: SystemWatchDeps;
   now?: () => number;
+}
+
+export interface SystemWatchDeps {
+  /** Starts or stops noticing new drives; calls `onDrive` with each new mount. */
+  drives: { start(onDrive: (mount: string) => void): void; stop(): void };
+  /** Program drop folders and startup locations (empty off Linux and macOS). */
+  dropFolders: string[];
+  persistenceFolders: string[];
+  drops: { start(onFile: (path: string) => void): void; set(folders: string[]): void };
+  persistence: { start(onFile: (path: string) => void): void; set(folders: string[]): void };
+  looksRunnable: (path: string) => Promise<boolean>;
+  readText: (path: string) => Promise<string>;
+  /** A startup entry's name and command, or null when the file isn't one. */
+  parseStartup: (path: string, text: string) => { name: string; command: string } | null;
+  startupWarnings: (command: string) => string[];
+  /** A scan of the whole drive through the shared scan service. */
+  scanDrive: (mount: string) => Promise<{ scanned: number; malicious: number; suspicious: number }>;
+  /** Records a found file in the scan history (and quarantines it when that is on). */
+  record: (path: string, result: ScanResult) => Promise<unknown>;
+  log: (kind: string, level: "info" | "warning" | "alert", message: string) => void;
 }
 
 const CFA_ACTIONS = ["enable", "disable", "audit", "add-folder", "allow-app"] as const;
@@ -149,11 +181,67 @@ export class ProtectionService {
         examples: tampered.map((t) => t.path).slice(0, 5),
       });
     }
+    const system = this.deps.system;
+    if (system) {
+      system.drives.start((mount) => void this.onDrive(mount).catch(() => undefined));
+      system.drops.start((path) => void this.onDroppedFile(path).catch(() => undefined));
+      system.persistence.start((path) => void this.onStartupFile(path).catch(() => undefined));
+    }
     await this.apply(true);
     if (this.deps.settings().onAccessScan) await this.startResponder();
   }
 
+  /** A drive was connected: noted, and scanned when the person asked for that. */
+  async onDrive(mount: string): Promise<void> {
+    const system = this.deps.system;
+    if (!system) return;
+    system.log("removable", "info", `Drive connected: ${mount}`);
+    if (!this.deps.settings().scanRemovable || this.deps.isExcluded(mount)) return;
+    let outcome: { scanned: number; malicious: number; suspicious: number };
+    try {
+      outcome = await system.scanDrive(mount);
+    } catch (error) {
+      // Another scan running, or the drive went away.
+      system.log("removable", "warning", `Drive ${mount} wasn't scanned: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    const threats = outcome.malicious + outcome.suspicious;
+    if (threats) system.log("removable", "warning", `${threats} threat(s) on ${mount}`);
+    this.deps.emit("alert", { kind: "removable", mount, scanned: outcome.scanned, threats });
+  }
+
+  /** A program appeared in a drop folder (/tmp, ~/.local/bin…): scanned; listed only when it isn't clean. */
+  async onDroppedFile(path: string): Promise<void> {
+    const system = this.deps.system;
+    if (!system || this.deps.isExcluded(path) || !(await system.looksRunnable(path))) return;
+    const result = await this.deps.scanFile(path);
+    if (result.verdict === "no_known_threat" || result.verdict === "not_scanned") return;
+    system.log("system-watch", result.verdict === "malicious" ? "alert" : "warning", `${result.verdict}: ${path}`);
+    await system.record(path, result);
+  }
+
+  /** Something registered itself to start automatically. Qalaa's own changes are ignored. */
+  async onStartupFile(path: string): Promise<void> {
+    const system = this.deps.system;
+    if (!system) return;
+    let text: string;
+    try {
+      text = await system.readText(path);
+    } catch {
+      return; // removed again
+    }
+    if (text.includes("Switched off by Qalaa Desktop") || /^Hidden=true$/m.test(text)) return;
+    const item = system.parseStartup(path, text);
+    if (!item) return;
+    const warnings = system.startupWarnings(item.command);
+    system.log("startup", warnings.length ? "alert" : "warning", `New startup entry: ${item.name} (${item.command.slice(0, 200)})`);
+    this.deps.emit("alert", { kind: "startup", name: item.name, command: item.command.slice(0, 300), warnings });
+  }
+
   async stop(): Promise<void> {
+    this.deps.system?.drives.stop();
+    this.deps.system?.drops.set([]);
+    this.deps.system?.persistence.set([]);
     this.deps.folderWatcher.set([]);
     this.deps.ransomwareMonitor.set([]);
     await this.responder?.stop().catch(() => undefined);
@@ -176,6 +264,11 @@ export class ProtectionService {
   async apply(forceDecoys = false): Promise<void> {
     const s = this.deps.settings();
     this.deps.folderWatcher.set(s.watchEnabled ? s.watchFolders : []);
+    const system = this.deps.system;
+    if (system) {
+      system.drops.set(s.watchSystemChanges ? system.dropFolders : []);
+      system.persistence.set(s.watchSystemChanges ? system.persistenceFolders : []);
+    }
     this.deps.ransomwareMonitor.set(s.ransomwareWatch ? s.protectedFolders : []);
     const wanted = s.ransomwareWatch && s.ransomwareDecoys ? s.protectedFolders : [];
     const key = JSON.stringify(wanted);
@@ -208,6 +301,9 @@ export class ProtectionService {
       onAccess: { supported: this.deps.onAccess.supported, on: s.onAccessScan, state: onAccess.state, manageable: onAccess.manageable, responder: this.responder !== null },
       cfa: cfa ? { supported: cfa.supported, state: cfa.state, folders: cfa.folders, allowedApps: cfa.allowedApps } : null,
       terminal: { supported: terminalSupported, command: terminal?.command ?? null, shells: (terminal?.shells ?? []).map((sh) => ({ shell: sh.shell, enabled: sh.enabled })) },
+      drives: { scan: s.scanRemovable },
+      systemWatch: { supported: Boolean(this.deps.system?.dropFolders.length), on: s.watchSystemChanges },
+      autoQuarantine: s.autoQuarantine,
     };
   }
 
@@ -220,6 +316,24 @@ export class ProtectionService {
   async setRansomware(params: unknown): Promise<ProtectionStatus> {
     await this.deps.saveSettings({ ransomwareWatch: boolParam(params) });
     await this.apply();
+    return this.status();
+  }
+
+  async setRemovable(params: unknown): Promise<ProtectionStatus> {
+    await this.deps.saveSettings({ scanRemovable: boolParam(params) });
+    return this.status();
+  }
+
+  async setSystemWatch(params: unknown): Promise<ProtectionStatus> {
+    const on = boolParam(params);
+    if (on && !this.deps.system?.dropFolders.length) throw new IpcError("unavailable", "Watching for system changes is available on Linux and macOS.");
+    await this.deps.saveSettings({ watchSystemChanges: on });
+    await this.apply();
+    return this.status();
+  }
+
+  async setAutoQuarantine(params: unknown): Promise<ProtectionStatus> {
+    await this.deps.saveSettings({ autoQuarantine: boolParam(params) });
     return this.status();
   }
 

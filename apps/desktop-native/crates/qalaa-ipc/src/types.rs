@@ -428,6 +428,23 @@ pub struct ProtectionStatus {
     pub on_access: OnAccessStatus,
     pub cfa: Option<CfaStatus>,
     pub terminal: TerminalStatus,
+    pub drives: DrivesStatus,
+    pub system_watch: SystemWatchStatus,
+    /// Malicious files found by automatic scans go to quarantine.
+    pub auto_quarantine: bool,
+}
+
+/// Connected drives are always noted; `scan` says whether they are also scanned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrivesStatus {
+    pub scan: bool,
+}
+
+/// Linux and macOS: program drop folders and startup locations are watched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SystemWatchStatus {
+    pub supported: bool,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

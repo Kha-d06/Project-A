@@ -459,6 +459,8 @@ fn command_centre_interface() {
         app.on_prot_watch_remove(move |p| calls.borrow_mut().push(format!("unwatch {p}")));
     }
     labelled(&app, "Scan new files")[0].invoke_accessible_default_action();
+    labelled(&app, "Quarantine threats automatically")[0].invoke_accessible_default_action();
+    labelled(&app, "Scan drives when they are connected")[0].invoke_accessible_default_action();
     labelled(&app, "Remove: Program 4242 was frozen")[0].invoke_accessible_default_action();
     labelled(&app, "Stop protecting: /home/me/Documents")[0].invoke_accessible_default_action();
     app.set_prot_path("/home/me/Pictures".into());
@@ -479,6 +481,8 @@ fn command_centre_interface() {
         *prot_calls.borrow(),
         vec![
             "realtime false".to_owned(),
+            "autoquarantine false".to_owned(),
+            "drives false".to_owned(),
             "kill 4242".to_owned(),
             "remove /home/me/Documents".to_owned(),
             "add /home/me/Pictures".to_owned(),

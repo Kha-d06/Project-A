@@ -20,7 +20,7 @@ const clean = (path: string) => ({ path, name: path, size: 1, sha256: null, verd
 type Hooks = Parameters<ProtectionDeps["onAccess"]["startResponder"]>[0];
 
 function fakes(overrides: Partial<ProtectionDeps> = {}, start: Partial<ProtectionSettings> = {}) {
-  let settings: ProtectionSettings = { watchEnabled: true, watchFolders: ["/home/me/Downloads"], ransomwareWatch: true, ransomwareDecoys: true, protectedFolders: ["/home/me/Documents"], onAccessScan: false, ...start };
+  let settings: ProtectionSettings = { scanRemovable: false, watchSystemChanges: false, autoQuarantine: false, watchEnabled: true, watchFolders: ["/home/me/Downloads"], ransomwareWatch: true, ransomwareDecoys: true, protectedFolders: ["/home/me/Documents"], onAccessScan: false, ...start };
   const calls: string[] = [];
   const events: { event: string; payload: unknown }[] = [];
   let hooks: Hooks | null = null;
@@ -82,6 +82,106 @@ function fakes(overrides: Partial<ProtectionDeps> = {}, start: Partial<Protectio
   };
   return { svc: new ProtectionService(deps), calls, events, hooks: () => hooks!, settings: () => settings };
 }
+
+function systemFakes(calls: string[]) {
+  let onDrive: (mount: string) => void = () => undefined;
+  const system = {
+    drives: { start: (f: (m: string) => void) => void ((onDrive = f), calls.push("drives start")), stop: () => void calls.push("drives stop") },
+    dropFolders: ["/tmp", "/home/me/.local/bin"],
+    persistenceFolders: ["/home/me/.config/autostart"],
+    drops: { start: () => undefined, set: (f: string[]) => void calls.push(`drops ${f.join(",")}`) },
+    persistence: { start: () => undefined, set: (f: string[]) => void calls.push(`startup ${f.join(",")}`) },
+    looksRunnable: async (path: string) => !path.endsWith(".txt"),
+    readText: async (path: string) =>
+      path.includes("qalaa") ? "[Desktop Entry]\nHidden=true\n" : "[Desktop Entry]\nName=Updater\nExec=/tmp/.x/upd --quiet\n",
+    parseStartup: (path: string, text: string) => {
+      const exec = /^Exec=(.*)$/m.exec(text)?.[1];
+      return exec ? { name: path.split("/").pop()!, command: exec } : null;
+    },
+    startupWarnings: (command: string) => (command.startsWith("/tmp/") ? ["Runs from a temporary folder"] : []),
+    scanDrive: async (mount: string) => {
+      calls.push(`scan drive ${mount}`);
+      if (mount.includes("busy")) throw new Error("A scan is already running.");
+      return { scanned: 12, malicious: 1, suspicious: 0 };
+    },
+    record: async (path: string) => void calls.push(`record ${path}`),
+    log: (kind: string, level: string, message: string) => void calls.push(`log ${kind} ${level}: ${message}`),
+  };
+  return { system, drive: (mount: string) => onDrive(mount) };
+}
+
+describe("drives and system changes", () => {
+  it("notes every drive, and scans it only when asked to", async () => {
+    const calls: string[] = [];
+    const { system } = systemFakes(calls);
+    const { svc, events } = fakes({ system });
+    await svc.start();
+    expect(calls).toContain("drives start");
+    await svc.onDrive("/media/me/USB");
+    expect(calls).toContain("log removable info: Drive connected: /media/me/USB");
+    expect(calls.some((c) => c.startsWith("scan drive"))).toBe(false);
+    await svc.setRemovable({ on: true });
+    await svc.onDrive("/media/me/USB");
+    expect(calls).toContain("scan drive /media/me/USB");
+    expect(calls).toContain("log removable warning: 1 threat(s) on /media/me/USB");
+    expect(events.at(-1)).toEqual({ event: "alert", payload: { kind: "removable", mount: "/media/me/USB", scanned: 12, threats: 1 } });
+    await svc.onDrive("/media/me/busy");
+    expect(calls.at(-1)).toBe("log removable warning: Drive /media/me/busy wasn't scanned: A scan is already running.");
+    await svc.onDrive("/media/me/excluded/x");
+    expect(calls.filter((c) => c.startsWith("scan drive"))).toHaveLength(2);
+    await svc.stop();
+    expect(calls).toContain("drives stop");
+  });
+
+  it("watches drop folders and startup locations only while switched on", async () => {
+    const calls: string[] = [];
+    const { system } = systemFakes(calls);
+    const { svc } = fakes({ system });
+    await svc.start();
+    expect(calls).toContain("drops ");
+    const on = await svc.setSystemWatch({ on: true });
+    expect(on.systemWatch).toEqual({ supported: true, on: true });
+    expect(calls).toContain("drops /tmp,/home/me/.local/bin");
+    expect(calls).toContain("startup /home/me/.config/autostart");
+    await svc.setSystemWatch({ on: false });
+    expect(calls.filter((c) => c.startsWith("drops")).at(-1)).toBe("drops ");
+    expect(calls.filter((c) => c.startsWith("startup")).at(-1)).toBe("startup ");
+    const { svc: windows } = fakes({ platform: "win32" });
+    await expect(windows.setSystemWatch({ on: true })).rejects.toMatchObject({ code: "unavailable" });
+    expect((await windows.status()).systemWatch).toEqual({ supported: false, on: false });
+  });
+
+  it("lists a dropped program only when it isn't clean", async () => {
+    const calls: string[] = [];
+    const { system } = systemFakes(calls);
+    const bad = (path: string) => ({ ...clean(path), verdict: "malicious" }) as ScanResult;
+    const { svc } = fakes({ system, scanFile: async (path) => (path.includes("evil") ? bad(path) : clean(path)) });
+    await svc.onDroppedFile("/tmp/notes.txt");
+    await svc.onDroppedFile("/tmp/tool");
+    await svc.onDroppedFile("/home/me/excluded/evil");
+    expect(calls).toEqual([]);
+    await svc.onDroppedFile("/tmp/evil");
+    expect(calls).toEqual(["log system-watch alert: malicious: /tmp/evil", "record /tmp/evil"]);
+  });
+
+  it("announces new startup entries, with warnings, and ignores Qalaa's own changes", async () => {
+    const calls: string[] = [];
+    const { system } = systemFakes(calls);
+    const { svc, events } = fakes({ system });
+    await svc.onStartupFile("/home/me/.config/autostart/updater.desktop");
+    expect(calls).toEqual(["log startup alert: New startup entry: updater.desktop (/tmp/.x/upd --quiet)"]);
+    expect(events.at(-1)).toEqual({ event: "alert", payload: { kind: "startup", name: "updater.desktop", command: "/tmp/.x/upd --quiet", warnings: ["Runs from a temporary folder"] } });
+    await svc.onStartupFile("/home/me/.config/autostart/qalaa-off.desktop");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("switches automatic quarantine, and says so in the status", async () => {
+    const { svc, settings } = fakes();
+    expect((await svc.setAutoQuarantine({ on: true })).autoQuarantine).toBe(true);
+    expect(settings().autoQuarantine).toBe(true);
+    await expect(svc.setAutoQuarantine({})).rejects.toMatchObject({ code: "bad_params" });
+  });
+});
 
 describe("watched folders", () => {
   it("adds an existing folder once, re-applies the watcher, and removes it again", async () => {
@@ -256,11 +356,46 @@ describe.skipIf(process.platform === "win32")("protection over the daemon", () =
   });
 });
 
+describe.skipIf(process.platform === "win32")("drives over the daemon", () => {
+  it("a connected drive is noted, scanned by the real engine when asked, and announced", { timeout: 30_000 }, async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "qalaa-drives-"));
+    folders.push(dataDir);
+    const drives = join(dataDir, "drives");
+    await mkdir(drives);
+    await writeFile(join(dataDir, "settings.json"), JSON.stringify({ watchFolders: [], protectedFolders: [], serverUrl: "http://127.0.0.1:9", cloudLookup: false, useClamav: false, scanRemovable: false }));
+    vi.stubEnv("QALAA_TEST_REMOVABLE_ROOT", drives);
+    const events: { event: string; payload: unknown }[] = [];
+    const host = await createDaemonHost(dataDir, (event, payload) => events.push({ event, payload }));
+    const h = createHandlers(host, (event, payload) => events.push({ event, payload }));
+    await host.protection.start();
+    try {
+      // Off: the drive is noted in Qalaa's log, not scanned.
+      await mkdir(join(drives, "FIRST"));
+      await vi.waitFor(() => expect(host.monitor.securityLog({ limit: 50 }).events.some((e) => e.message === `Drive connected: ${join(drives, "FIRST")}`)).toBe(true), { timeout: 10_000, interval: 100 });
+      expect(events.some((e) => e.event === "scan.started")).toBe(false);
+      // On (a strengthening change: any client): the next drive is scanned.
+      expect(((await h["protection.removable"]!({ on: true })) as { drives: { scan: boolean } }).drives.scan).toBe(true);
+      const usb = join(drives, "USB");
+      await mkdir(join(usb, "docs"), { recursive: true });
+      await writeFile(join(usb, "docs", "invoice.com"), EICAR);
+      await writeFile(join(usb, "readme.txt"), "hello");
+      await vi.waitFor(() => expect(events.some((e) => e.event === "alert" && (e.payload as { kind?: string }).kind === "removable")).toBe(true), { timeout: 15_000, interval: 100 });
+      const alert = events.find((e) => e.event === "alert" && (e.payload as { kind?: string }).kind === "removable")!.payload;
+      expect(alert).toMatchObject({ kind: "removable", mount: usb, threats: 1 });
+      expect(((await h["scan.get"]!(undefined)) as { results: { name: string; verdict: string }[] }).results).toContainEqual(expect.objectContaining({ name: "invoice.com", verdict: "malicious" }));
+      expect(JSON.parse(await readFile(join(dataDir, "settings.json"), "utf8")).scanRemovable).toBe(true);
+    } finally {
+      await host.protection.stop();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 /** The same file is decoded by the Rust client's tests (apps/desktop-native/crates/qalaa-ipc). */
 const PROTECTION_FIXTURE = join(__dirname, "../../desktop-native/crates/qalaa-ipc/tests/fixtures/protection.json");
 
 it("protection replies match the fixture the Rust client decodes", async () => {
-  const linux = fakes({}, { onAccessScan: true });
+  const linux = fakes({ system: systemFakes([]).system }, { onAccessScan: true, scanRemovable: true, watchSystemChanges: true, autoQuarantine: true });
   await linux.svc.start();
   linux.hooks().onHalt(4242, "40 files rewritten in 10 seconds", 40);
   linux.svc.ransomwareAlert({ reasons: ["a hidden decoy file that nothing should touch was changed (.qalaa-decoy.docx in Documents)"], examples: ["/home/me/Documents/.qalaa-decoy.docx"] });

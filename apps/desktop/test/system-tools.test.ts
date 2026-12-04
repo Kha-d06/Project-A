@@ -2,7 +2,8 @@
  * What the Phase 3 audit found only in the classic window, now in the shared
  * services: silent mode (settings-service.ts), the storage inspector and the
  * DNS and interface tools (utilities-service.ts), and their authorization.
- * Watched folders are tested with the protection service.
+ * Watched folders, drives and system-change watching are tested with the
+ * protection service.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -112,6 +113,12 @@ describe("over qalaa-ipc", () => {
     expect(needsVerifiedCaller("protection.watch_add", { path: "/home/me/Desktop" })).toBe(true);
     expect(needsVerifiedCaller("protection.watch_remove", { path: "/home/me/Downloads" })).toBe(true);
     for (const method of ["tools.storage", "tools.dns_lookup", "tools.interfaces"]) expect(needsVerifiedCaller(method, {})).toBe(false);
+    // Drive scanning, system-change watching and automatic quarantine: off needs a verified caller, on doesn't.
+    for (const method of ["protection.removable", "protection.system_watch", "protection.auto_quarantine"]) {
+      expect(needsVerifiedCaller(method, { on: false }), method).toBe(true);
+      expect(needsVerifiedCaller(method, {}), method).toBe(true);
+      expect(needsVerifiedCaller(method, { on: true }), method).toBe(false);
+    }
   });
 
   it("says when the service isn't there", async () => {

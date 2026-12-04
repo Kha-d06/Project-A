@@ -271,6 +271,9 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
     "protection.folder_add": async (params) => requireProtection(host).addFolder(params),
     "protection.folder_remove": async (params) => requireProtection(host).removeFolder(params),
     "protection.watch_add": async (params) => requireProtection(host).addWatchFolder(params),
+    "protection.removable": async (params) => requireProtection(host).setRemovable(params),
+    "protection.system_watch": async (params) => requireProtection(host).setSystemWatch(params),
+    "protection.auto_quarantine": async (params) => requireProtection(host).setAutoQuarantine(params),
     "protection.watch_remove": async (params) => requireProtection(host).removeWatchFolder(params),
     "protection.onaccess": async (params) => {
       const status = await requireProtection(host).setOnAccess(params);

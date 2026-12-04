@@ -39,7 +39,7 @@ accessible labels, loading, empty, error, unsupported and success states).
 | Step | Status | Evidence |
 | --- | --- | --- |
 | Audit every `ipcMain` channel against qalaa-ipc | Done; tested locally | `docs/electron-ipc-audit.md`: 104 channels mapped, each named method checked to exist in `handlers.ts`. Gaps found and closed: silent mode (`home.silent`), watched folders (`protection.watch_add`/`watch_remove`), storage inspector (`tools.storage`), DNS lookup and interfaces (`tools.dns_lookup`, `tools.interfaces`), with tests and native views (EN/AR). |
-| Settings keys only the classic window acts on | Open | Removable-drive scanning (`scanRemovable`), system-change watching (`watchSystemChanges`) and the `autoQuarantine` setter are not in the background service yet. |
+| Settings keys only the classic window acts on | Implemented, tested locally; CI pending | Removable-drive scanning (`protection.removable`), system-change watching (`protection.system_watch`) and automatic quarantine (`protection.auto_quarantine`) now run in the background service with the same engine watchers; off needs a verified caller. Tests: `protection-service.test.ts` (unit tests, and a real-daemon test where a test drive with EICAR is connected, noted, scanned and announced), `system-tools.test.ts` (authorization), `protection.json` fixture and `contract.rs`, `view.rs` (toggles, alert text), `ui.rs`. Startup-entry and drop-folder watching are tested with fakes only (they watch the real home folder and `/tmp`). |
 | Remove the renderer, Electron dependencies, `main.ts` and build scripts | Pending | Gated on the row above and a green CI (apart from QA-28/QA-30). |
 
 ## Phase 4: releases and Pages
@@ -151,4 +151,20 @@ Pending: gated on Phase 3.
 - Open: removable-drive scanning, system-change watching and the automatic-quarantine setter
   still run only in the classic window (found by checking the classic `settings` keys one by one).
 - Next target: move those three into the background service, then CI, then removal.
+
+### Drives, system changes and automatic quarantine in the background service (4 Dec 2026)
+
+- Files: `apps/desktop/src/core/protection-service.ts` (`SystemWatchDeps`, `onDrive`,
+  `onDroppedFile`, `onStartupFile`, three toggles, status fields), `handlers.ts`, `authorize.ts`,
+  `daemon.ts` (engine `RemovableWatcher`/`DropWatcher` wired, `QALAA_TEST_REMOVABLE_ROOT` test
+  hook as in the classic app); tests `protection-service.test.ts`, `system-tools.test.ts`,
+  `ipc-gate-windows.test.ts` (30 s budget for its PowerShell ACL read, which timed out on
+  `f87ff58`'s CI at 6.6 s; assertions unchanged); `qalaa-ipc` `ProtectionStatus` (`drives`,
+  `system_watch`, `auto_quarantine`), `protection.json`; `qalaa-command` `view.rs` (toggles,
+  `alert_notice`), `main.rs`, `strings.rs`, `tests/ui.rs`; `docs/electron-ipc-audit.md`.
+- Tests run locally: typecheck; Vitest 676 passed, 8 skipped; Electron e2e all passed; Rust gates
+  clippy `-D warnings` clean, `cargo test --workspace` 121 passed.
+- CI for `f87ff58`: the website-to-service test ran against the API in the `desktop` job and
+  passed (8.3 s); failures were the audit step (QA-28/QA-30) and the Windows ACL test timeout above.
+- Next target: CI on this commit; then the Electron removal itself.
 

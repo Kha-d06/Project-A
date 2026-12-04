@@ -49,7 +49,15 @@
           "enabled": false
         }
       ]
-    }
+    },
+    "drives": {
+      "scan": true
+    },
+    "systemWatch": {
+      "supported": true,
+      "on": true
+    },
+    "autoQuarantine": true
   },
   "windows": {
     "platform": "win32",
@@ -90,7 +98,15 @@
       "supported": false,
       "command": null,
       "shells": []
-    }
+    },
+    "drives": {
+      "scan": false
+    },
+    "systemWatch": {
+      "supported": false,
+      "on": false
+    },
+    "autoQuarantine": false
   },
   "system": {
     "wifi": {

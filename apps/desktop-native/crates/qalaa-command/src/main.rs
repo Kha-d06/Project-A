@@ -1380,6 +1380,18 @@ fn listen(app: &App, state: &Arc<State>) {
                     });
                     continue;
                 }
+                if event.name == "alert" {
+                    if let Some(text) = qalaa_command::view::alert_notice(&event.payload, state.lang()) {
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            app.set_notice(text.into());
+                            let page = app.get_page();
+                            if page == "scan" || page == "posture" {
+                                app.invoke_page_changed(page);
+                            }
+                        });
+                        continue;
+                    }
+                }
                 if event.name == "alert" && event.payload.get("kind").and_then(serde_json::Value::as_str) == Some("vpn") {
                     let _ = weak.upgrade_in_event_loop(|app| {
                         if app.get_page() == "vpn" {
@@ -2069,6 +2081,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 "ransomware" => "protection.ransomware",
                 "decoys" => "protection.decoys",
                 "terminal" => "protection.terminal",
+                "drives" => "protection.removable",
+                "systemwatch" => "protection.system_watch",
+                "autoquarantine" => "protection.auto_quarantine",
                 _ => return,
             };
             protection(&app, &state, method, Some(json!({ "on": on })));

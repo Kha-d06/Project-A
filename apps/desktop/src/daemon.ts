@@ -9,9 +9,9 @@
  *   node dist/daemon.js            # or the packaged single executable
  *   QALAA_DATA_DIR=… QALAA_IPC_ENDPOINT=… node dist/daemon.js   # tests
  */
-import { readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 
 import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
 import { AliasService } from "./core/alias-service";
@@ -40,7 +40,7 @@ import { RemoteService, offeredFolders, personalFolders, sha256File } from "./co
 import { IpcError } from "./core/protocol";
 import type { MonitorService } from "./core/monitor-service";
 import { VpnService } from "./core/vpn-service";
-import { ProtectionService, onAccessIdentity } from "./core/protection-service";
+import { ProtectionService, type SystemWatchDeps, onAccessIdentity } from "./core/protection-service";
 import { HISTORY_LIMIT, ScanService } from "./core/scan-service";
 import { SandboxService } from "./core/sandbox-service";
 import { findDnsFilter } from "./engine/dns-filter";
@@ -61,7 +61,7 @@ import { Quarantine } from "./engine/quarantine";
 import { RansomwareBurst } from "./engine/behaviour";
 import * as cfa from "./engine/cfa";
 import * as fanotify from "./engine/fanotify";
-import { isExcluded, plantDecoys, tamperedDecoys, type DecoyRecord } from "./engine/protection";
+import { DropWatcher, RemovableWatcher, executableDropFolders, isExcluded, looksRunnable, persistenceFolders, plantDecoys, removableMounts, tamperedDecoys, type DecoyRecord } from "./engine/protection";
 import { RansomwareMonitor } from "./engine/ransomware";
 import { scanFile } from "./engine/scanner";
 import { disableTerminal, enableTerminal, terminalStatus } from "./engine/shell-init";
@@ -76,7 +76,7 @@ import { FolderWatcher } from "./engine/watcher";
 import { deepCheck } from "./engine/tools";
 import { fetchSignatures, lookupHash } from "./engine/server";
 import { type DesktopSettings, defaultSettings, loadSettings, saveSettings } from "./engine/settings";
-import { listeningPorts } from "./engine/security";
+import { listeningPorts, parseDesktopEntry, parseLaunchPlist, startupWarnings } from "./engine/security";
 import { SignatureStore } from "./engine/signatures";
 import { isDirectory, walk } from "./engine/walk";
 
@@ -166,6 +166,44 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
   let protection: ProtectionService;
   const folderWatcher = new FolderWatcher((path) => protection.onNewFile(path));
   const ransomwareMonitor = new RansomwareMonitor((alert) => protection.ransomwareAlert(alert));
+  /** Drives and system changes, as in the classic app (engine/protection.ts watchers). */
+  function systemWatch(): SystemWatchDeps {
+    // Test hook, as in the classic app: "drives" are the folders inside this one.
+    const testDrives = process.env.QALAA_TEST_REMOVABLE_ROOT;
+    let drives: RemovableWatcher | null = null;
+    let drops: DropWatcher | null = null;
+    let persistence: DropWatcher | null = null;
+    return {
+      drives: {
+        start(onDrive) {
+          drives ??= new RemovableWatcher(
+            onDrive,
+            testDrives ? async () => (await readdir(testDrives).catch(() => [] as string[])).map((name) => join(testDrives, name)) : () => removableMounts(),
+          );
+          drives.start(testDrives ? 1000 : 5000);
+        },
+        stop: () => drives?.stop(),
+      },
+      dropFolders: executableDropFolders(),
+      persistenceFolders: persistenceFolders(),
+      drops: { start: (onFile) => void (drops ??= new DropWatcher(onFile)), set: (folders) => drops?.set(folders) },
+      persistence: { start: (onFile) => void (persistence ??= new DropWatcher(onFile, 1200)), set: (folders) => persistence?.set(folders) },
+      looksRunnable,
+      readText: (path) => readFile(path, "utf8"),
+      parseStartup(path, text) {
+        const location = basename(dirname(path));
+        if (path.endsWith(".desktop")) return parseDesktopEntry(text, path, location);
+        if (path.endsWith(".plist")) return parseLaunchPlist(text, path, location);
+        const command = /\.(service|timer)$/.test(path) ? /^ExecStart=(.*)$/m.exec(text)?.[1] : undefined;
+        return command ? { name: basename(path), command } : null;
+      },
+      startupWarnings,
+      scanDrive: (mount) => scans.custom({ paths: [mount] }),
+      record: (path, result) => scans.scanAutomatic(path, result),
+      log: (kind, level, message) => monitor.log(kind, level, message),
+    };
+  }
+
   protection = new ProtectionService({
     platform: process.platform,
     settings: () => settings,
@@ -222,6 +260,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     },
     wifi: () => wifiStatus(),
     updates: () => pendingUpdates(),
+    system: systemWatch(),
   });
   const inventoryFile = join(dataDir, "network-devices.json");
   // Test hook, as in the classic app: scan an explicit host list instead of the live network.

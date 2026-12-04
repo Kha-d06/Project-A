@@ -38,6 +38,9 @@ const ALWAYS = new Set([
   "network.trust",
   "protection.halted",
   "protection.folder_remove",
+  // Watched folders are also offered to the linked account for remote scans.
+  "protection.watch_add",
+  "protection.watch_remove",
   "protection.cfa",
   "posture.startup_off",
   // Split tunnelling, "allow LAN" and trusted networks all loosen the VPN.
@@ -77,6 +80,8 @@ const COSMETIC_SETTINGS = new Set(["language", "theme", "deviceName", "scanSched
 /** Whether `method` with these parameters weakens protection and so needs a verified caller. */
 export function needsVerifiedCaller(method: string, params: unknown): boolean {
   if (ALWAYS.has(method)) return true;
+  // Silent mode postpones scheduled scans; ending it (hours: 0) is always allowed.
+  if (method === "home.silent") return (params as { hours?: unknown } | null | undefined)?.hours !== 0;
   // The server address, remote scans, automatic updates and the scan engines: verified callers only.
   if (method === "settings.update") return !params || typeof params !== "object" || Object.keys(params).some((k) => !COSMETIC_SETTINGS.has(k));
   if (!TOGGLES.has(method)) return false;

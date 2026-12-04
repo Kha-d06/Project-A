@@ -117,6 +117,10 @@ pub fn labels(lang: Lang) -> Labels {
         prot_folder_path: s("prot.folder_path"),
         prot_folder_add: s("prot.folder_add"),
         prot_folder_remove: s("prot.folder_remove"),
+        prot_watch: s("prot.watch"),
+        prot_watch_hint: s("prot.watch_hint"),
+        prot_watch_add: s("prot.watch_add"),
+        prot_watch_remove: s("prot.watch_remove"),
         prot_halted: s("prot.halted"),
         prot_halted_intro: s("prot.halted_intro"),
         prot_resume: s("prot.resume"),
@@ -230,6 +234,9 @@ pub fn settings_labels(lang: Lang) -> SettingsLabels {
         hour: s("set.hour"),
         keep: s("set.keep"),
         silent_note: s("set.silent_note"),
+        silent_1h: s("set.silent_1h"),
+        silent_8h: s("set.silent_8h"),
+        silent_end: s("set.silent_end"),
         web: s("set.web"),
         web_intro: s("set.web_intro"),
         web_vault: s("set.web_vault"),
@@ -368,6 +375,7 @@ pub fn apply_home(app: &App, view: &HomeView) {
     app.set_score(i32::from(view.score));
     app.set_state(view.state.into());
     app.set_state_text(view.state_text.clone().into());
+    app.set_silent_status(view.silent.clone().into());
     let checks: Vec<CheckRow> = view
         .checks
         .iter()
@@ -557,6 +565,8 @@ pub fn set_protection(app: &App, view: &ProtectionPageView) {
     app.set_prot_toggles(ModelRc::from(Rc::new(VecModel::from(toggles))));
     let folders: Vec<SharedString> = view.folders.iter().map(|f| f.clone().into()).collect();
     app.set_prot_folders(ModelRc::from(Rc::new(VecModel::from(folders))));
+    let watched: Vec<SharedString> = view.watch_folders.iter().map(|f| f.clone().into()).collect();
+    app.set_prot_watch_folders(ModelRc::from(Rc::new(VecModel::from(watched))));
     let halted: Vec<QuarRow> = view
         .halted
         .iter()
@@ -922,6 +932,14 @@ pub fn tools_labels(lang: Lang) -> ToolsLabels {
         procs_title: s("tools.procs_title"),
         procs_intro: s("tools.procs_intro"),
         procs_check: s("tools.procs_check"),
+        storage_title: s("tools.storage_title"),
+        storage_intro: s("tools.storage_intro"),
+        storage_check: s("tools.storage_check"),
+        net_title: s("tools.net_title"),
+        net_intro: s("tools.net_intro"),
+        net_query: s("tools.net_query"),
+        net_lookup: s("tools.net_lookup"),
+        net_interfaces: s("tools.net_interfaces"),
         open_monitor: s("tools.open_monitor"),
     }
 }
@@ -949,6 +967,17 @@ pub fn set_files(app: &App, view: &tools_view::ListView) {
 pub fn set_apps(app: &App, view: &tools_view::ListView) {
     app.set_apps_summary(view.summary.clone().into());
     app.set_apps_rows(info_rows(view));
+}
+
+pub fn set_storage(app: &App, view: &tools_view::ListView) {
+    app.set_storage_summary(view.summary.clone().into());
+    app.set_storage_rows(info_rows(view));
+}
+
+/// The DNS lookup and the interface list share one list on the page.
+pub fn set_nettools(app: &App, view: &tools_view::ListView) {
+    app.set_nettools_summary(view.summary.clone().into());
+    app.set_nettools_rows(info_rows(view));
 }
 
 pub fn set_process_check(app: &App, view: &tools_view::ListView) {

@@ -176,6 +176,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     scanAutomatic: (path, known) => scans.scanAutomatic(path, known),
     scanFile: (path) => scanFile(path, scanContext()),
     isExcluded: (path) => isExcluded(path, settings.exclusions),
+    isDirectory,
     emit,
     folderWatcher,
     ransomwareMonitor,

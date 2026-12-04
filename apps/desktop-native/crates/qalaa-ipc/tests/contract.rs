@@ -420,3 +420,27 @@ fn remote_fixture_decodes_and_round_trips() {
     assert!(linked.folders.iter().all(|f| !f.label.contains('/')));
     assert!(!linked.activity.is_empty());
 }
+
+#[test]
+fn system_tools_fixture_decodes_and_round_trips() {
+    use qalaa_ipc::{DnsAnswer, InterfaceList, StorageReport};
+    let json: serde_json::Value = serde_json::from_str(include_str!("fixtures/system-tools.json")).expect("json");
+    fn round<T: serde::de::DeserializeOwned + serde::Serialize>(json: &serde_json::Value, key: &str) -> T {
+        let value: T = serde_json::from_value(json[key].clone()).expect(key);
+        assert_eq!(serde_json::to_value(&value).expect("encodes"), json[key], "{key} round-trips");
+        value
+    }
+    let storage: StorageReport = round(&json, "storage");
+    assert!(storage.supported && storage.disks[0].kind == "ssd");
+    let none: StorageReport = round(&json, "storageUnsupported");
+    assert!(!none.supported && none.volumes.is_empty());
+    let lookup: DnsAnswer = round(&json, "lookup");
+    assert_eq!(lookup.mx[0].priority, 10);
+    let reverse: DnsAnswer = round(&json, "reverse");
+    assert_eq!(reverse.reverse, ["router.lan"]);
+    let failed: DnsAnswer = round(&json, "lookupError");
+    assert!(failed.error.is_some());
+    let interfaces: InterfaceList = round(&json, "interfaces");
+    assert_eq!(interfaces.interfaces[0].drops, Some(2));
+    assert_eq!(json["silent"]["silentUntil"], "2026-12-04T12:00:00.000Z");
+}

@@ -83,6 +83,26 @@ function fakes(overrides: Partial<ProtectionDeps> = {}, start: Partial<Protectio
   return { svc: new ProtectionService(deps), calls, events, hooks: () => hooks!, settings: () => settings };
 }
 
+describe("watched folders", () => {
+  it("adds an existing folder once, re-applies the watcher, and removes it again", async () => {
+    const { svc, calls, settings } = fakes({ isDirectory: async (p) => p !== "/home/me/Gone" });
+    const status = await svc.addWatchFolder({ path: "/home/me/Desktop" });
+    expect(status.realtime.folders).toEqual(["/home/me/Downloads", "/home/me/Desktop"]);
+    expect(calls).toContain("watch /home/me/Downloads,/home/me/Desktop");
+    await svc.addWatchFolder({ path: "/home/me/Desktop" });
+    expect(settings().watchFolders).toHaveLength(2);
+    await expect(svc.addWatchFolder({ path: "/home/me/Gone" })).rejects.toMatchObject({ code: "not_found" });
+    await expect(svc.addWatchFolder({ path: "Desktop" })).rejects.toMatchObject({ code: "bad_params" });
+    expect((await svc.removeWatchFolder({ path: "/home/me/Downloads" })).realtime.folders).toEqual(["/home/me/Desktop"]);
+    expect(calls.at(-1)).toMatch(/^(watch|ransomware|decoys)/);
+  });
+
+  it("stops at 20 folders", async () => {
+    const { svc } = fakes({ isDirectory: async () => true }, { watchFolders: Array.from({ length: 20 }, (_, i) => `/data/f${i}`) });
+    await expect(svc.addWatchFolder({ path: "/data/one-more" })).rejects.toMatchObject({ code: "bad_params" });
+  });
+});
+
 describe("protection service", () => {
   it("starts the watchers and plants decoys in the protected folders", async () => {
     const { svc, calls } = fakes();

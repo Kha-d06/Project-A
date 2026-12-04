@@ -2,7 +2,10 @@
 //! blocking, disk space, duplicates, installed programs and the running-programs
 //! check. Plain Rust with no window, tested directly.
 
-use qalaa_ipc::{DuplicateReport, FirewallStatus, InstalledApp, JunkCategory, ProcessCheck, ShredPreview, ShredResult, SpaceReport};
+use qalaa_ipc::{
+    DnsAnswer, DuplicateReport, FirewallStatus, InstalledApp, InterfaceList, JunkCategory, ProcessCheck, ShredPreview, ShredResult,
+    SpaceReport, StorageReport,
+};
 
 use crate::strings::{t, Lang};
 use crate::view::bytes;
@@ -356,6 +359,147 @@ pub fn tools_error(code: &str, message: &str, lang: Lang) -> String {
     }
 }
 
+/// Disks with their health, then volumes with their use (flagged at 90% full).
+pub fn storage_view(report: &StorageReport, lang: Lang) -> ListView {
+    if !report.supported {
+        return ListView {
+            summary: t(lang, "tools.storage_unsupported").to_owned(),
+            rows: Vec::new(),
+        };
+    }
+    let mut rows = vec![heading(t(lang, "tools.storage_disks").to_owned())];
+    for disk in &report.disks {
+        let mut parts = Vec::new();
+        if let Some(text) = known(lang, &format!("tools.disk_kind.{}", disk.kind)) {
+            parts.push(text);
+        }
+        if let Some(size) = disk.size_bytes {
+            parts.push(bytes(size));
+        }
+        let health = known(lang, &format!("tools.disk_health.{}", disk.health)).unwrap_or_else(|| disk.health.clone());
+        parts.push(match &disk.health_detail {
+            Some(detail) => format!("{health} ({detail})"),
+            None => health,
+        });
+        let title = match &disk.model {
+            Some(model) => format!("{} · {model}", disk.name),
+            None => disk.name.clone(),
+        };
+        rows.push(item(
+            title,
+            parts.join(" · "),
+            matches!(disk.health.as_str(), "warning" | "failing"),
+        ));
+    }
+    rows.push(heading(t(lang, "tools.storage_volumes").to_owned()));
+    for volume in &report.volumes {
+        let percent = (volume.used_bytes.saturating_mul(100)).checked_div(volume.size_bytes).unwrap_or(0);
+        let mut parts = vec![fill(
+            lang,
+            "tools.volume_used",
+            &[
+                ("used", bytes(volume.used_bytes)),
+                ("size", bytes(volume.size_bytes)),
+                ("percent", percent.to_string()),
+            ],
+        )];
+        if let Some(fs) = &volume.file_system {
+            parts.insert(0, fs.clone());
+        }
+        if let Some(label) = &volume.label {
+            parts.push(label.clone());
+        }
+        rows.push(item(volume.mount.clone(), parts.join(" · "), percent >= 90));
+    }
+    let summary = fill(
+        lang,
+        "tools.storage_summary",
+        &[
+            ("disks", report.disks.len().to_string()),
+            ("volumes", report.volumes.len().to_string()),
+        ],
+    );
+    ListView { summary, rows }
+}
+
+/// A translated word for a known value, or None for one this build doesn't know.
+fn known(lang: Lang, key: &str) -> Option<String> {
+    match t(lang, key) {
+        "?" => None,
+        text => Some(text.to_owned()),
+    }
+}
+
+/// What a DNS lookup found: addresses with their kind, reverse names, mail servers, TXT records.
+pub fn dns_view(answer: &DnsAnswer, lang: Lang) -> ListView {
+    if let Some(error) = &answer.error {
+        let summary = match error.as_str() {
+            "That is not a host name or an IP address." => t(lang, "tools.dns_invalid").to_owned(),
+            "No records found for that name." => t(lang, "tools.dns_none").to_owned(),
+            other => other.to_owned(),
+        };
+        return ListView { summary, rows: Vec::new() };
+    }
+    let mut rows = Vec::new();
+    for a in &answer.addresses {
+        let mut detail = vec![format!("IPv{}", a.family)];
+        if let Some(text) = a.class.as_deref().and_then(|c| known(lang, &format!("tools.ip_class.{c}"))) {
+            detail.push(text);
+        }
+        rows.push(item(a.address.clone(), detail.join(" · "), false));
+    }
+    for name in &answer.reverse {
+        rows.push(item(name.clone(), t(lang, "tools.dns_reverse").to_owned(), false));
+    }
+    for mx in &answer.mx {
+        rows.push(item(
+            mx.exchange.clone(),
+            fill(lang, "tools.dns_mx", &[("priority", mx.priority.to_string())]),
+            false,
+        ));
+    }
+    for txt in &answer.txt {
+        rows.push(item(txt.clone(), t(lang, "tools.dns_txt").to_owned(), false));
+    }
+    ListView {
+        summary: fill(lang, "tools.dns_summary", &[("query", answer.query.clone())]),
+        rows,
+    }
+}
+
+/// Each interface's addresses and traffic; flagged when the system counted errors.
+pub fn interfaces_view(list: &InterfaceList, lang: Lang) -> ListView {
+    let rows = list
+        .interfaces
+        .iter()
+        .map(|i| {
+            let mut title = i.name.clone();
+            if !i.addresses.is_empty() {
+                title = format!("{title} · {}", i.addresses.join(", "));
+            }
+            let mut parts = Vec::new();
+            if let (Some(rx), Some(tx)) = (i.rx_bytes, i.tx_bytes) {
+                parts.push(fill(lang, "tools.if_traffic", &[("rx", bytes(rx)), ("tx", bytes(tx))]));
+            }
+            if let (Some(errors), Some(drops)) = (i.errors, i.drops) {
+                parts.push(fill(
+                    lang,
+                    "tools.if_errors",
+                    &[("errors", errors.to_string()), ("drops", drops.to_string())],
+                ));
+            }
+            if let Some(mac) = &i.mac {
+                parts.push(mac.clone());
+            }
+            item(title, parts.join(" · "), i.errors.unwrap_or(0) > 0)
+        })
+        .collect();
+    ListView {
+        summary: fill(lang, "tools.if_summary", &[("n", list.interfaces.len().to_string())]),
+        rows,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,5 +611,40 @@ mod tests {
             tools_error("busy", "", Lang::En),
             "A folder is already being read. Wait for it to finish."
         );
+    }
+
+    #[test]
+    fn storage_dns_and_interfaces_from_the_fixture() {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/system-tools.json")).expect("fixture");
+        let storage: StorageReport = serde_json::from_value(json["storage"].clone()).expect("storage");
+        let view = storage_view(&storage, Lang::En);
+        assert_eq!(view.summary, "1 disk(s), 1 volume(s).");
+        assert!(view.rows[0].heading);
+        assert_eq!(view.rows[1].title, "nvme0n1 · Example NVMe 512GB");
+        assert!(view.rows[1].detail.starts_with("SSD · "));
+        assert!(view.rows[1].detail.ends_with("Health not reported"));
+        assert_eq!(view.rows[3].title, "/");
+        assert!(view.rows[3].detail.contains("(40%)"));
+        assert!(!view.rows[3].flagged);
+        let none: StorageReport = serde_json::from_value(json["storageUnsupported"].clone()).expect("none");
+        assert!(storage_view(&none, Lang::En).rows.is_empty());
+        assert_ne!(storage_view(&storage, Lang::Ar).rows[1].detail, view.rows[1].detail);
+
+        let lookup: DnsAnswer = serde_json::from_value(json["lookup"].clone()).expect("lookup");
+        let dns = dns_view(&lookup, Lang::En);
+        assert_eq!(dns.summary, "Records for qalaa.example:");
+        assert_eq!(dns.rows[0].title, "203.0.113.10");
+        assert_eq!(dns.rows[0].detail, "IPv4 · Documentation range");
+        assert_eq!(dns.rows[1].detail, "Mail server, priority 10");
+        let failed: DnsAnswer = serde_json::from_value(json["lookupError"].clone()).expect("error");
+        assert_eq!(dns_view(&failed, Lang::En).summary, "That isn't a host name or an IP address.");
+        assert_ne!(dns_view(&failed, Lang::Ar).summary, dns_view(&failed, Lang::En).summary);
+
+        let interfaces: InterfaceList = serde_json::from_value(json["interfaces"].clone()).expect("interfaces");
+        let ifs = interfaces_view(&interfaces, Lang::En);
+        assert_eq!(ifs.rows[0].title, "eth0 · 192.168.1.20");
+        assert!(ifs.rows[0].detail.contains("2 dropped"));
+        assert!(!ifs.rows[0].flagged);
     }
 }

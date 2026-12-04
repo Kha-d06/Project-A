@@ -53,6 +53,8 @@ import { buildReport } from "../engine/report-data";
 import type { ReportKind } from "../engine/reports";
 import type { Posture } from "../engine/posture";
 import type { IntegrityStore } from "../engine/integrity";
+import * as nettools from "../engine/nettools";
+import { storage as storageReport } from "../engine/storage";
 
 /** A command run with administrator rights (pkexec on Linux). */
 export type Elevate = (command: { command: string; args: string[] }) => Promise<void>;
@@ -343,6 +345,9 @@ export function createUtilitiesService(
       groupByExecutable: (processes) => processEngine.groupByExecutable(processes),
       concernsFor: (process) => processEngine.concernsFor(process),
       scanFile: hooks.scanFile,
+      storage: () => storageReport(env.platform),
+      lookup: (query) => nettools.lookup(query),
+      interfaces: () => nettools.interfaces(env.platform),
     },
   });
 }

@@ -13,6 +13,7 @@
 import { type DesktopSettings, sanitizeChanges } from "../engine/settings";
 import { nextSlot } from "../engine/schedule";
 import { IpcError } from "./protocol";
+import { silentUntilFrom } from "../engine/protection";
 
 /** What `settings.update` accepts. Everything else has its own method. */
 export const PREFERENCE_KEYS = [
@@ -120,6 +121,19 @@ export class SettingsService {
       lastScheduledScan: s.lastScheduledScan,
       web: webLinks(s.serverUrl),
     };
+  }
+
+  /**
+   * Silent mode: postpones scheduled scans and backups, at most 24 hours.
+   * `{ hours: 0 }` ends it. Starting it needs a verified caller (authorize.ts).
+   */
+  async silence(params: unknown): Promise<{ silentUntil: string | null }> {
+    const hours = (params as { hours?: unknown } | undefined)?.hours;
+    if (typeof hours !== "number" || !Number.isFinite(hours) || hours < 0 || hours > 24) throw new IpcError("bad_params", "Expected hours from 0 to 24.");
+    const silentUntil = silentUntilFrom(hours, this.now().getTime());
+    await this.deps.save({ silentUntil });
+    this.deps.changed?.({ silentUntil });
+    return { silentUntil };
   }
 
   async update(params: unknown): Promise<SettingsView> {

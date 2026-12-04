@@ -1476,3 +1476,88 @@ pub struct RemoteStatus {
     /// Newest first.
     pub activity: Vec<RemoteActivity>,
 }
+
+/// A physical disk (`tools.storage`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicalDisk {
+    pub name: String,
+    pub model: Option<String>,
+    /// ssd, hdd or unknown.
+    pub kind: String,
+    pub size_bytes: Option<u64>,
+    /// ok, warning, failing or unknown (S.M.A.R.T. where the system reports it).
+    pub health: String,
+    pub health_detail: Option<String>,
+}
+
+/// A mounted volume (`tools.storage`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Volume {
+    pub mount: String,
+    pub device: Option<String>,
+    pub file_system: Option<String>,
+    pub size_bytes: u64,
+    pub used_bytes: u64,
+    pub label: Option<String>,
+}
+
+/// `tools.storage`: `supported` is false when the system tools it reads aren't there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageReport {
+    pub supported: bool,
+    pub disks: Vec<PhysicalDisk>,
+    pub volumes: Vec<Volume>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DnsAddress {
+    pub address: String,
+    /// 4 or 6.
+    pub family: u8,
+    /// loopback, private, link-local, carrier-nat, multicast, reserved, documentation, public or unspecified.
+    pub class: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailServer {
+    pub exchange: String,
+    pub priority: u32,
+}
+
+/// `tools.dns_lookup`: a name's records, or an address's reverse names; `error` when there was nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DnsAnswer {
+    pub query: String,
+    pub addresses: Vec<DnsAddress>,
+    pub reverse: Vec<String>,
+    pub mx: Vec<MailServer>,
+    pub txt: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// One network interface; counters are None where the system doesn't report them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterfaceStats {
+    pub name: String,
+    pub addresses: Vec<String>,
+    pub mac: Option<String>,
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    pub rx_packets: Option<u64>,
+    pub tx_packets: Option<u64>,
+    pub errors: Option<u64>,
+    pub drops: Option<u64>,
+}
+
+/// `tools.interfaces`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterfaceList {
+    pub interfaces: Vec<InterfaceStats>,
+    pub checked_at: String,
+}

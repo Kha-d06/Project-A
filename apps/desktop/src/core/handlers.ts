@@ -128,6 +128,12 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
   };
   return {
     "home.get": () => home(),
+    // Silent mode, then the Home model that shows it.
+    "home.silent": async (params) => {
+      await need(host.preferences, "Settings").silence(params);
+      await changed();
+      return home();
+    },
     "settings.set": async (params) => {
       const toggles = await home();
       const changes = toggleChanges(params);
@@ -192,6 +198,9 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
     "tools.firewall_unblock": async (params) => need(host.tools, "Program blocking").firewallUnblock(params),
     "tools.space": async (params) => need(host.utilities, "The disk space check").space(params),
     "tools.duplicates": async (params) => need(host.utilities, "The duplicate finder").duplicates(params),
+    "tools.storage": async () => need(host.utilities, "Storage").storage(),
+    "tools.dns_lookup": async (params) => need(host.utilities, "DNS lookup").dnsLookup(params),
+    "tools.interfaces": async () => need(host.utilities, "Network interfaces").interfaces(),
     "tools.apps": async () => need(host.utilities, "The installed programs list").apps(),
     "tools.process_check": async () => need(host.utilities, "The running programs check").processCheck(),
     "remote.get": async () => need(host.remote, "Scans from your Qalaa account").status(),
@@ -261,6 +270,8 @@ export function createHandlers(host: CoreHost, emit: Emit): Record<string, Handl
     "protection.decoys": async (params) => requireProtection(host).setDecoys(params),
     "protection.folder_add": async (params) => requireProtection(host).addFolder(params),
     "protection.folder_remove": async (params) => requireProtection(host).removeFolder(params),
+    "protection.watch_add": async (params) => requireProtection(host).addWatchFolder(params),
+    "protection.watch_remove": async (params) => requireProtection(host).removeWatchFolder(params),
     "protection.onaccess": async (params) => {
       const status = await requireProtection(host).setOnAccess(params);
       await changed();

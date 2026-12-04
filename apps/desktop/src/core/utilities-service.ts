@@ -5,6 +5,9 @@
  * engine/processes.ts, the scanner); this only moves the logic that lived in
  * the classic app's main process.
  *
+ * Also the storage inspector (disks, their health, volumes) and two network
+ * tools: a DNS lookup and per-interface traffic counters.
+ *
  * Everything here reads; nothing is deleted, uninstalled or stopped. Duplicates
  * and large files are shown so the person can deal with them in their own file
  * manager (or the shredder); programs are removed with the system's own tools,
@@ -14,7 +17,9 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 
+import type { DnsAnswer, InterfaceStats } from "../engine/nettools";
 import type { RunningProcess, ProcessConcern } from "../engine/processes";
+import type { StorageReport } from "../engine/storage";
 import type { ScanResult } from "../engine/types";
 import type { DuplicateGroup, FileEntry, FolderSize, InstalledApp } from "../engine/utilities";
 import { IpcError } from "./protocol";
@@ -35,6 +40,10 @@ export interface UtilitiesEngine {
   groupByExecutable: (processes: RunningProcess[]) => { path: string; name: string; pids: number[]; deleted: boolean }[];
   concernsFor: (process: RunningProcess) => ProcessConcern[];
   scanFile: (path: string) => Promise<{ verdict: Verdict; findings: { title: string }[] }>;
+  /** null when the system tools it reads aren't there. */
+  storage?: () => Promise<StorageReport | null>;
+  lookup?: (query: string) => Promise<DnsAnswer>;
+  interfaces?: () => Promise<InterfaceStats[]>;
 }
 
 export interface UtilitiesDeps {
@@ -131,6 +140,26 @@ export class UtilitiesService {
   }
 
   /** Installed programs, each with how to remove it through the system. */
+  /** Disks with their health where the system reports it, and volumes with their use. */
+  async storage(): Promise<StorageReport & { supported: boolean; checkedAt: string }> {
+    const report = (await this.deps.engine.storage?.().catch(() => null)) ?? null;
+    return { supported: report !== null, disks: report?.disks ?? [], volumes: report?.volumes ?? [], checkedAt: new Date(this.now()).toISOString() };
+  }
+
+  /** A host name's addresses, mail servers and TXT records, or an address's reverse names. */
+  async dnsLookup(params: unknown): Promise<DnsAnswer> {
+    const query = (params as { query?: unknown } | undefined)?.query;
+    if (typeof query !== "string" || !query.trim() || query.length > 300) throw new IpcError("bad_params", "Expected a host name or an IP address.");
+    if (!this.deps.engine.lookup) throw new IpcError("unavailable", "DNS lookup isn't available here.");
+    return this.deps.engine.lookup(query.trim());
+  }
+
+  /** Each network interface's addresses and traffic counters. */
+  async interfaces(): Promise<{ interfaces: InterfaceStats[]; checkedAt: string }> {
+    if (!this.deps.engine.interfaces) throw new IpcError("unavailable", "Network interfaces can't be read here.");
+    return { interfaces: await this.deps.engine.interfaces(), checkedAt: new Date(this.now()).toISOString() };
+  }
+
   async apps(): Promise<{ apps: InstalledApp[]; checkedAt: string }> {
     const apps = await this.deps.engine.installedApps().catch(() => []);
     return { apps, checkedAt: this.checkedAt() };

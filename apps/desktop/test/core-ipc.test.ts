@@ -222,6 +222,9 @@ describe.skipIf(process.platform === "win32")("daemon over a Unix socket", () =>
       ["settings.update", { theme: "light", allowRemote: true }],
       ["account.link", { code: "ABCD-1234" }],
       ["account.unlink", {}],
+      ["home.silent", { hours: 8 }],
+      ["protection.watch_add", { path: folder }],
+      ["protection.watch_remove", { path: folder }],
       ["backup.set_destination", { path: folder }],
       ["backup.set_password", { password: "a long enough password" }],
       ["backup.restore", { file: "Qalaa-backup-20260101-000000.sbk", password: "x", target: folder }],
@@ -231,6 +234,11 @@ describe.skipIf(process.platform === "win32")("daemon over a Unix socket", () =>
     expect(JSON.parse(await readFile(join(dataDir, "settings.json"), "utf8")).serverUrl).toBe("https://qalaa.example");
 
     expect((await client.call("account.get")).result).toMatchObject({ linked: false, remoteAgent: true });
+    // Ending silent mode, and the read-only system tools: any client that knows the token.
+    expect((await client.call("home.silent", { hours: 0 })).result).toMatchObject({ silentUntil: null });
+    expect((await client.call("tools.storage")).result).toMatchObject({ checkedAt: expect.any(String) });
+    expect(((await client.call("tools.interfaces")).result as { interfaces: { name: string }[] }).interfaces.length).toBeGreaterThan(0);
+    expect((await client.call("tools.dns_lookup", { query: "127.0.0.1" })).result).toMatchObject({ addresses: [{ class: "loopback" }] });
     // The background service only reports updates; it never installs one.
     expect((await client.call("updates.get")).result).toMatchObject({ installs: false, canInstall: false });
     expect((await client.call("updates.install")).error).toMatchObject({ code: "not_ready" });

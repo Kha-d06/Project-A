@@ -13,8 +13,8 @@ use qalaa_command::reports_view::{history_view, reports_error, saved_text, EXPOR
 use qalaa_command::set_reports_history;
 use qalaa_command::strings::{t, Lang};
 use qalaa_command::tools_view::{
-    apps_view, duplicates_view, firewall_view, junk_cleaned_text, junk_rows, process_check_view, shred_result_text, shred_view, space_view,
-    tools_error, PathRowView,
+    apps_view, dns_view, duplicates_view, firewall_view, interfaces_view, junk_cleaned_text, junk_rows, process_check_view,
+    shred_result_text, shred_view, space_view, storage_view, tools_error, PathRowView,
 };
 use qalaa_command::view::{
     alias_notice, brokers_view, browsing_view, clipboard_text, content_protected, credential_text, credentials_view, deep_view,
@@ -27,7 +27,7 @@ use qalaa_command::{
     set_offline, set_palette, set_ports, set_posture, set_privacy, set_protection, set_protection_system, set_quarantine, set_sandbox,
     set_scan, set_settings, set_vpn, App,
 };
-use qalaa_command::{set_apps, set_files, set_firewall, set_junk, set_process_check, set_shred_list};
+use qalaa_command::{set_apps, set_files, set_firewall, set_junk, set_nettools, set_process_check, set_shred_list, set_storage};
 use qalaa_command::{set_monitor_history, set_monitor_lines, set_monitor_live, set_monitor_processes, set_monitor_services};
 use qalaa_ipc::{AccountStatus, BackupProgress, BackupStatus, SettingsView, UpdateStatus};
 use qalaa_ipc::{
@@ -39,6 +39,7 @@ use qalaa_ipc::{
     ConnectionRow, Listing, LogEntry, MonitorHistory, MonitorSample, MonitorStatus, MonitorSupports, ProcessInspection, ProcessRow,
     SecurityLog, ServiceRow,
 };
+use qalaa_ipc::{DnsAnswer, InterfaceList, StorageReport};
 use qalaa_ipc::{
     DuplicateReport, FirewallStatus, InstalledApp, InstalledApps, JunkCleaned, JunkStatus, ProcessCheck, ShredPreview, ShredResult,
     SpaceReport,
@@ -649,6 +650,12 @@ fn settings_call(app: &App, state: &Arc<State>, method: &'static str, params: Op
 }
 
 fn settings_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
+    if action == "silent" {
+        // Starting silent mode needs a verified caller; the reply is the Home model that shows it.
+        let hours = arg.parse::<u32>().unwrap_or(0).min(24);
+        call(app, state, "home.silent", Some(json!({ "hours": hours })));
+        return;
+    }
     let update = |params: serde_json::Value| settings_call(app, state, "settings.update", Some(params), |_| {});
     let index = match action {
         "language" => app.get_set_lang_index(),
@@ -1155,6 +1162,19 @@ fn tools_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
         }
         "process-check" => tools_call(app, state, "tools.process_check", json!({}), |app, _, lang, check: ProcessCheck| {
             set_process_check(app, &process_check_view(&check, lang))
+        }),
+        "storage" => tools_call(app, state, "tools.storage", json!({}), |app, _, lang, report: StorageReport| {
+            set_storage(app, &storage_view(&report, lang))
+        }),
+        "dns-lookup" if !arg.trim().is_empty() => tools_call(
+            app,
+            state,
+            "tools.dns_lookup",
+            json!({ "query": arg.trim() }),
+            |app, _, lang, answer: DnsAnswer| set_nettools(app, &dns_view(&answer, lang)),
+        ),
+        "interfaces" => tools_call(app, state, "tools.interfaces", json!({}), |app, _, lang, list: InterfaceList| {
+            set_nettools(app, &interfaces_view(&list, lang))
         }),
         "fw-block" | "fw-unblock" => {
             let method = if action == "fw-block" {
@@ -2060,6 +2080,23 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(app) = weak.upgrade() {
                 protection(&app, &state, "protection.folder_add", Some(json!({ "path": path.trim() })));
                 app.set_prot_path("".into());
+            }
+        });
+    }
+    {
+        let (weak, state) = (app.as_weak(), Arc::clone(&state));
+        app.on_prot_watch_add(move |path| {
+            if let Some(app) = weak.upgrade() {
+                protection(&app, &state, "protection.watch_add", Some(json!({ "path": path.trim() })));
+                app.set_prot_watch_path("".into());
+            }
+        });
+    }
+    {
+        let (weak, state) = (app.as_weak(), Arc::clone(&state));
+        app.on_prot_watch_remove(move |path| {
+            if let Some(app) = weak.upgrade() {
+                protection(&app, &state, "protection.watch_remove", Some(json!({ "path": path.as_str() })));
             }
         });
     }

@@ -450,12 +450,31 @@ fn command_centre_interface() {
         let calls = Rc::clone(&prot_calls);
         app.on_prot_system(move || calls.borrow_mut().push("system".to_owned()));
     }
+    {
+        let calls = Rc::clone(&prot_calls);
+        app.on_prot_watch_add(move |p| calls.borrow_mut().push(format!("watch {p}")));
+    }
+    {
+        let calls = Rc::clone(&prot_calls);
+        app.on_prot_watch_remove(move |p| calls.borrow_mut().push(format!("unwatch {p}")));
+    }
     labelled(&app, "Scan new files")[0].invoke_accessible_default_action();
     labelled(&app, "Remove: Program 4242 was frozen")[0].invoke_accessible_default_action();
     labelled(&app, "Stop protecting: /home/me/Documents")[0].invoke_accessible_default_action();
     app.set_prot_path("/home/me/Pictures".into());
     labelled(&app, "Protect this folder")[0].invoke_accessible_default_action();
     labelled(&app, "Check now")[0].invoke_accessible_default_action();
+    // Watched folders: their own list, field and buttons.
+    let watched = linux.realtime.folders[0].clone();
+    labelled(&app, &format!("Stop watching: {watched}"))[0].invoke_accessible_default_action();
+    assert_eq!(
+        labelled(&app, "Watched folders: Full path of a folder")[0]
+            .accessible_label()
+            .as_deref(),
+        Some("Watched folders: Full path of a folder")
+    );
+    app.set_prot_watch_path("/home/me/Desktop".into());
+    labelled(&app, "Watch this folder")[0].invoke_accessible_default_action();
     assert_eq!(
         *prot_calls.borrow(),
         vec![
@@ -464,6 +483,8 @@ fn command_centre_interface() {
             "remove /home/me/Documents".to_owned(),
             "add /home/me/Pictures".to_owned(),
             "system".to_owned(),
+            format!("unwatch {watched}"),
+            "watch /home/me/Desktop".to_owned(),
         ]
     );
     assert!(!labelled(
@@ -757,6 +778,14 @@ fn command_centre_interface() {
     // Unlinking is confirmed first.
     labelled(&app, "Remove from account")[0].invoke_accessible_default_action();
     assert!(set_calls.borrow().iter().all(|(a, _)| a != "unlink"), "not before confirming");
+    // Silent mode: started and ended from Settings; the line says how long is left.
+    labelled(&app, "Silent for 8 hours")[0].invoke_accessible_default_action();
+    labelled(&app, "End silent mode")[0].invoke_accessible_default_action();
+    assert!(set_calls
+        .borrow()
+        .ends_with(&[("silent".to_owned(), "8".to_owned()), ("silent".to_owned(), "0".to_owned())]));
+    app.set_silent_status(qalaa_command::view::silent_text(Some("2026-11-30T11:00:00Z"), set_now, Lang::En).into());
+    assert!(!labelled(&app, "Silent mode is on for about 2 hours more.").is_empty());
     let confirm =
         "Remove this computer from your Qalaa account? Scans can no longer be started from the website, and remote scans are switched off.";
     assert_eq!(labelled(&app, confirm).len(), 2, "the question and its group");
@@ -792,6 +821,8 @@ fn command_centre_interface() {
             ("open".to_owned(), "https://qalaa.example/download".to_owned()),
             ("open".to_owned(), "https://qalaa.example/dashboard/passwords".to_owned()),
             ("open".to_owned(), "https://qalaa.example/dashboard/breach".to_owned()),
+            ("silent".to_owned(), "8".to_owned()),
+            ("silent".to_owned(), "0".to_owned()),
             ("unlink".to_owned(), String::new()),
             ("verify".to_owned(), backup_name.to_owned()),
             ("restore".to_owned(), backup_name.to_owned()),
@@ -986,6 +1017,27 @@ fn command_centre_interface() {
             ("process-check".to_owned(), String::new()),
         ]
     );
+    // Storage and network tools.
+    let sys_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/system-tools.json")).expect("system tools fixture");
+    labelled(&app, "Check storage")[0].invoke_accessible_default_action();
+    let storage: qalaa_ipc::StorageReport = serde_json::from_value(sys_json["storage"].clone()).expect("storage");
+    qalaa_command::set_storage(&app, &tv::storage_view(&storage, Lang::En));
+    assert!(
+        !labelled(&app, "/. ext4 · 187.2 GB of 467.5 GB used (40%) · root").is_empty(),
+        "volume listed"
+    );
+    app.set_nettools_query("qalaa.example".into());
+    labelled(&app, "Look up")[0].invoke_accessible_default_action();
+    labelled(&app, "Show interfaces")[0].invoke_accessible_default_action();
+    let lookup: qalaa_ipc::DnsAnswer = serde_json::from_value(sys_json["lookup"].clone()).expect("lookup");
+    qalaa_command::set_nettools(&app, &tv::dns_view(&lookup, Lang::En));
+    assert!(!labelled(&app, "mx.qalaa.example. Mail server, priority 10").is_empty());
+    assert!(tool_calls.borrow().ends_with(&[
+        ("storage".to_owned(), String::new()),
+        ("dns-lookup".to_owned(), "qalaa.example".to_owned()),
+        ("interfaces".to_owned(), String::new()),
+    ]));
 
     // --- History & reports: the ordinary-export notice is always shown; saving and filtering go to the service.
     let rep_json: serde_json::Value =

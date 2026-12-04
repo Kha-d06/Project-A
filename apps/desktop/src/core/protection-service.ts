@@ -37,6 +37,9 @@ export interface HaltedProcess {
   at: string;
 }
 
+/** As engine/settings.ts sanitizeChanges keeps. */
+export const MAX_WATCH_FOLDERS = 20;
+
 export interface ProtectionSettings {
   watchEnabled: boolean;
   watchFolders: string[];
@@ -71,6 +74,8 @@ export interface ProtectionDeps {
   /** Scans without recording (on-access verdicts are recorded only when blocked). */
   scanFile: (path: string) => Promise<ScanResult>;
   isExcluded: (path: string) => boolean;
+  /** Whether a folder exists (a watched folder must). */
+  isDirectory?: (path: string) => Promise<boolean>;
   emit: (event: "alert" | "threat.blocked", payload: unknown) => void;
   folderWatcher: { set(folders: string[]): void };
   ransomwareMonitor: { set(folders: string[]): void; setDecoys(record: DecoyRecord): void };
@@ -228,6 +233,30 @@ export class ProtectionService {
     const path = this.folderParam(params);
     const s = this.deps.settings();
     if (!s.protectedFolders.includes(path)) await this.deps.saveSettings({ protectedFolders: [...s.protectedFolders, path].slice(0, 50) });
+    await this.apply();
+    return this.status();
+  }
+
+  /**
+   * Folders watched for new files (usually Downloads). Watched folders are also
+   * offered to the linked account for remote scans, so adding or removing one
+   * needs a verified caller (authorize.ts). The folder must exist; at most 20.
+   */
+  async addWatchFolder(params: unknown): Promise<ProtectionStatus> {
+    const path = this.folderParam(params);
+    if (!(await this.deps.isDirectory?.(path) ?? true)) throw new IpcError("not_found", "That folder doesn't exist.");
+    const s = this.deps.settings();
+    if (!s.watchFolders.includes(path)) {
+      if (s.watchFolders.length >= MAX_WATCH_FOLDERS) throw new IpcError("bad_params", `At most ${MAX_WATCH_FOLDERS} folders can be watched.`);
+      await this.deps.saveSettings({ watchFolders: [...s.watchFolders, path] });
+    }
+    await this.apply();
+    return this.status();
+  }
+
+  async removeWatchFolder(params: unknown): Promise<ProtectionStatus> {
+    const path = this.folderParam(params);
+    await this.deps.saveSettings({ watchFolders: this.deps.settings().watchFolders.filter((f) => f !== path) });
     await this.apply();
     return this.status();
   }

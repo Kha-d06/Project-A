@@ -40,7 +40,8 @@ export struct ToolsLabels {
     fw-unblock: string, fw-block-confirm: string, more-title: string, more-intro: string, open-startup: string, open-deep: string,
     files-title: string, files-intro: string, files-path: string, space: string, dupes: string, apps-title: string,
     apps-intro: string, apps-list: string, apps-filter: string, procs-title: string, procs-intro: string, procs-check: string,
-    open-monitor: string,
+    open-monitor: string, storage-title: string, storage-intro: string, storage-check: string, net-title: string,
+    net-intro: string, net-query: string, net-lookup: string, net-interfaces: string,
 }
 export struct ReportsLabels {
     title: string, history-title: string, only-threats: string, refresh: string, exports-title: string, exports-intro: string,
@@ -49,7 +50,7 @@ export struct ReportsLabels {
 export struct SettingsLabels {
     title: string, general: string, language: string, theme: string, device-name: string, server: string, save: string,
     protective-note: string, schedules: string, scan-schedule: string, backup-schedule: string, hour: string, keep: string,
-    silent-note: string, web: string, web-intro: string, web-vault: string, web-groups: string, web-breaches: string,
+    silent-note: string, silent-1h: string, silent-8h: string, silent-end: string, web: string, web-intro: string, web-vault: string, web-groups: string, web-breaches: string,
     acct-title: string, acct-intro: string, acct-code: string, acct-code-hint: string, acct-link: string, acct-unlink: string,
     acct-unlink-confirm: string, cancel: string, upd-title: string, upd-check: string, upd-install: string, upd-download-page: string,
     bak-title: string, bak-intro: string, bak-folders: string, bak-folder-path: string, bak-add: string, bak-remove: string,
@@ -76,7 +77,7 @@ export struct Labels {
     scan-quarantine: string, scan-server: string, scan-close: string, scan-deep: string, scan-deep-intro: string,
     quarantine: string, quar-title: string, quar-intro: string, quar-none: string, quar-restore: string, quar-delete: string,
     protection: string, prot-title: string, prot-intro: string, prot-folders: string, prot-folder-path: string,
-    prot-folder-add: string, prot-folder-remove: string, prot-halted: string, prot-halted-intro: string, prot-resume: string,
+    prot-folder-add: string, prot-folder-remove: string, prot-watch: string, prot-watch-hint: string, prot-watch-add: string, prot-watch-remove: string, prot-halted: string, prot-halted-intro: string, prot-resume: string,
     prot-kill: string, prot-cfa-enable: string, prot-cfa-audit: string, prot-cfa-disable: string, prot-cfa-add: string,
     prot-cfa-allow: string, prot-cfa-hint: string, prot-system: string, prot-system-check: string,
     network: string, net-title: string, net-intro: string, net-scan: string, net-changes: string, net-devices: string,
@@ -282,6 +283,8 @@ export component App inherits Window {
     in property <[QuarRow]> quarantine-rows;
     in property <[ToggleRow]> prot-toggles;
     in property <[string]> prot-folders;
+    in property <[string]> prot-watch-folders;
+    in-out property <string> prot-watch-path;
     in property <[QuarRow]> prot-halted;
     in property <[DeepRow]> prot-notes;
     in property <[DeepRow]> prot-system-rows;
@@ -398,6 +401,8 @@ export component App inherits Window {
     callback prot-toggle(string, bool);
     callback prot-folder-add(string);
     callback prot-folder-remove(string);
+    callback prot-watch-add(string);
+    callback prot-watch-remove(string);
     callback prot-halted-action(string, string);
     callback prot-cfa(string, string);
     callback prot-system();
@@ -469,6 +474,7 @@ export component App inherits Window {
         Palette.color-scheme = theme-pref == "dark" ? ColorScheme.dark : theme-pref == "light" ? ColorScheme.light : ColorScheme.unknown;
     }
     callback settings-action(string, string);
+    in property <string> silent-status;
     // Monitor
     in property <MonitorLabels> mon-labels;
     in-out property <string> mon-tab: "live";
@@ -510,6 +516,11 @@ export component App inherits Window {
     in-out property <string> apps-filter;
     in property <string> apps-summary;
     in property <[InfoRow]> apps-rows;
+    in property <string> storage-summary;
+    in property <[InfoRow]> storage-rows;
+    in property <string> nettools-summary;
+    in property <[InfoRow]> nettools-rows;
+    in-out property <string> nettools-query;
     in property <string> procs-summary;
     in property <[InfoRow]> procs-rows;
     callback tools-action(string, string);
@@ -1130,6 +1141,25 @@ export component App inherits Window {
                                         Button { text: labels.prot-resume; accessible-label: labels.prot-resume + ": " + row.title; enabled: !busy; clicked => { root.prot-halted-action(row.id, "resume"); } }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    if connected && page == "protection": Card {
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 10px;
+                            Heading { text: labels.prot-watch; }
+                            Muted { text: labels.prot-watch-hint; }
+                            for path in prot-watch-folders: HorizontalLayout {
+                                spacing: 8px;
+                                Muted { text: path; vertical-alignment: center; }
+                                Button { text: labels.prot-watch-remove; accessible-label: labels.prot-watch-remove + ": " + path; enabled: !busy; clicked => { root.prot-watch-remove(path); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit { placeholder-text: labels.prot-folder-path; accessible-label: labels.prot-watch + ": " + labels.prot-folder-path; text <=> root.prot-watch-path; }
+                                Button { text: labels.prot-watch-add; enabled: !busy && root.prot-watch-path != ""; clicked => { root.prot-watch-add(root.prot-watch-path); } }
                             }
                         }
                     }
@@ -2085,6 +2115,38 @@ export component App inherits Window {
                         VerticalLayout {
                             padding: 24px;
                             spacing: 10px;
+                            Heading { text: tools-labels.storage-title; }
+                            Muted { text: tools-labels.storage-intro; }
+                            HorizontalLayout {
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: tools-labels.storage-check; enabled: !busy; clicked => { root.tools-action("storage", ""); } }
+                            }
+                            if storage-summary != "": Text { text: storage-summary; color: Theme.ink; font-weight: 600; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            InfoRows { rows: storage-rows; }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
+                            Heading { text: tools-labels.net-title; }
+                            Muted { text: tools-labels.net-intro; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit { placeholder-text: tools-labels.net-query; accessible-label: tools-labels.net-query; text <=> root.nettools-query; accepted => { root.tools-action("dns-lookup", root.nettools-query); } }
+                                Button { text: tools-labels.net-lookup; enabled: !busy && root.nettools-query != ""; clicked => { root.tools-action("dns-lookup", root.nettools-query); } }
+                                Button { text: tools-labels.net-interfaces; enabled: !busy; clicked => { root.tools-action("interfaces", ""); } }
+                            }
+                            if nettools-summary != "": Text { text: nettools-summary; color: Theme.ink; font-weight: 600; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            InfoRows { rows: nettools-rows; }
+                        }
+                    }
+
+                    if connected && page == "tools": Card {
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 10px;
                             Heading { text: tools-labels.more-title; }
                             Muted { text: tools-labels.more-intro; }
                             HorizontalLayout {
@@ -2244,6 +2306,14 @@ export component App inherits Window {
                                 Button { text: set-labels.save; accessible-label: set-labels.save + ": " + set-labels.keep; enabled: !busy && root.set-keep-input != ""; clicked => { root.settings-action("keep", ""); } }
                             }
                             Muted { text: set-labels.silent-note; font-size: 12px; }
+                            Text { text: root.silent-status; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; accessible-role: text; accessible-label: root.silent-status; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: Theme.rtl ? end : start;
+                                Button { text: set-labels.silent-1h; enabled: !busy; clicked => { root.settings-action("silent", "1"); } }
+                                Button { text: set-labels.silent-8h; enabled: !busy; clicked => { root.settings-action("silent", "8"); } }
+                                Button { text: set-labels.silent-end; enabled: !busy; clicked => { root.settings-action("silent", "0"); } }
+                            }
                         }
                     }
 

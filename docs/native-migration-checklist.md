@@ -36,7 +36,11 @@ accessible labels, loading, empty, error, unsupported and success states).
 
 ## Phase 3: Electron removal
 
-Pending: gated on Phase 2 and a green CI (apart from QA-28/QA-30).
+| Step | Status | Evidence |
+| --- | --- | --- |
+| Audit every `ipcMain` channel against qalaa-ipc | Done; tested locally | `docs/electron-ipc-audit.md`: 104 channels mapped, each named method checked to exist in `handlers.ts`. Gaps found and closed: silent mode (`home.silent`), watched folders (`protection.watch_add`/`watch_remove`), storage inspector (`tools.storage`), DNS lookup and interfaces (`tools.dns_lookup`, `tools.interfaces`), with tests and native views (EN/AR). |
+| Settings keys only the classic window acts on | Open | Removable-drive scanning (`scanRemovable`), system-change watching (`watchSystemChanges`) and the `autoQuarantine` setter are not in the background service yet. |
+| Remove the renderer, Electron dependencies, `main.ts` and build scripts | Pending | Gated on the row above and a green CI (apart from QA-28/QA-30). |
 
 ## Phase 4: releases and Pages
 
@@ -130,3 +134,21 @@ Pending: gated on Phase 3.
   clipboard test timeout, investigated from the job logs rather than inferred.
 - Not verified: Windows and macOS, a production HTTPS server, real devices.
 - Blockers: none new. Next target: the Phase 3 audit of every `ipcMain` channel.
+
+### Phase 3 audit, first pass (4 Dec 2026)
+
+- Files: `docs/electron-ipc-audit.md` (new); `apps/desktop/src/core/utilities-service.ts`
+  (`storage`, `dnsLookup`, `interfaces`), `protection-service.ts` (`addWatchFolder`,
+  `removeWatchFolder`), `settings-service.ts` (`silence`), `handlers.ts`, `authorize.ts`
+  (`home.silent` when starting, watched-folder changes), `feature-services.ts`, `daemon.ts`; tests
+  `system-tools.test.ts` (new), `protection-service.test.ts`, `core-ipc.test.ts` (refused without
+  a verified caller over the real socket; storage, interfaces and lookup over the socket);
+  `qalaa-ipc` storage, DNS and interface types, `tests/fixtures/system-tools.json`, `contract.rs`;
+  `qalaa-command` `tools_view.rs` (storage, DNS, interfaces), `view.rs` (silent-mode line,
+  watched folders), `lib.rs`, `main.rs`, `ui/app.slint`, `strings.rs`, `tests/ui.rs`.
+- Tests run locally: typecheck; Vitest 670 passed, 8 skipped; Electron e2e all passed; cargo fmt,
+  clippy `-D warnings`; `cargo test --workspace` 120 passed.
+- Open: removable-drive scanning, system-change watching and the automatic-quarantine setter
+  still run only in the classic window (found by checking the classic `settings` keys one by one).
+- Next target: move those three into the background service, then CI, then removal.
+

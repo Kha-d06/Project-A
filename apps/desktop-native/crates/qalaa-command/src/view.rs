@@ -45,6 +45,24 @@ pub struct HomeView {
     pub checks: Vec<CheckView>,
     pub actions: Vec<ActionView>,
     pub toggles: Vec<ToggleView>,
+    /// Whether silent mode is on, and for how long.
+    pub silent: String,
+}
+
+/// "Silent mode is on for about 2 hours more." or "Silent mode is off."
+pub fn silent_text(until: Option<&str>, now: i64, lang: Lang) -> String {
+    let left = until.and_then(parse_iso).map_or(0, |end| end - now);
+    if left <= 0 {
+        return t(lang, "set.silent_off").to_owned();
+    }
+    let minutes = (left + 59) / 60;
+    let amount = match (minutes >= 90, lang) {
+        (true, Lang::En) => format!("{} hours", (minutes + 30) / 60),
+        (true, Lang::Ar) => format!("{} ساعة", (minutes + 30) / 60),
+        (false, Lang::En) => format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" }),
+        (false, Lang::Ar) => format!("{minutes} دقيقة"),
+    };
+    fill(lang, "set.silent_on", &[("left", amount)])
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +183,7 @@ pub fn home_view(model: &HomeModel, now: i64, lang: Lang) -> HomeView {
                 available: toggle.available,
             })
             .collect(),
+        silent: silent_text(model.silent_until.as_deref(), now, lang),
     }
 }
 
@@ -751,6 +770,8 @@ pub struct ProtectionPageView {
     /// realtime, onaccess, ransomware, decoys, terminal (in that order; terminal only off Windows).
     pub toggles: Vec<ToggleView>,
     pub folders: Vec<String>,
+    /// Folders watched for new files (usually Downloads).
+    pub watch_folders: Vec<String>,
     /// Frozen processes: id is the pid.
     pub halted: Vec<QuarantineView>,
     /// Ransomware alert and Controlled Folder Access state, as (title, detail).
@@ -858,6 +879,7 @@ pub fn protection_view(status: &ProtectionStatus, now: i64, lang: Lang) -> Prote
     ProtectionPageView {
         toggles,
         folders: rw.folders.clone(),
+        watch_folders: status.realtime.folders.clone(),
         halted,
         notes,
         show_cfa: status.cfa.as_ref().is_some_and(|c| c.supported),
@@ -2657,6 +2679,26 @@ mod tests {
         assert_eq!(ar.scan.next, "التالي: خلال 6 يوم");
         assert!(ar.account.contains("me@example.com"));
         assert!(!format!("{view:?}{ar:?}").to_lowercase().contains(" safe"));
+    }
+
+    #[test]
+    fn silent_mode_says_how_long_is_left() {
+        let now = parse_iso("2026-12-04T10:00:00Z").expect("now");
+        assert_eq!(silent_text(None, now, Lang::En), "Silent mode is off.");
+        assert_eq!(silent_text(Some("2026-12-04T09:00:00Z"), now, Lang::En), "Silent mode is off.");
+        assert_eq!(
+            silent_text(Some("2026-12-04T10:00:30Z"), now, Lang::En),
+            "Silent mode is on for about 1 minute more."
+        );
+        assert_eq!(
+            silent_text(Some("2026-12-04T11:00:00Z"), now, Lang::En),
+            "Silent mode is on for about 60 minutes more."
+        );
+        assert_eq!(
+            silent_text(Some("2026-12-04T18:00:00Z"), now, Lang::En),
+            "Silent mode is on for about 8 hours more."
+        );
+        assert!(silent_text(Some("2026-12-04T18:00:00Z"), now, Lang::Ar).contains("8 ساعة"));
     }
 
     #[test]

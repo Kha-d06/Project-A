@@ -1,0 +1,98 @@
+{
+  "storage": {
+    "supported": true,
+    "disks": [
+      {
+        "name": "nvme0n1",
+        "model": "Example NVMe 512GB",
+        "kind": "ssd",
+        "sizeBytes": 512110190592,
+        "health": "unknown",
+        "healthDetail": null
+      }
+    ],
+    "volumes": [
+      {
+        "mount": "/",
+        "device": "/dev/nvme0n1p2",
+        "fileSystem": "ext4",
+        "sizeBytes": 502000000000,
+        "usedBytes": 201000000000,
+        "label": "root"
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z"
+  },
+  "storageUnsupported": {
+    "supported": false,
+    "disks": [],
+    "volumes": [],
+    "checkedAt": "2026-12-04T10:00:00.000Z"
+  },
+  "lookup": {
+    "query": "qalaa.example",
+    "addresses": [
+      {
+        "address": "203.0.113.10",
+        "family": 4,
+        "class": "documentation"
+      }
+    ],
+    "reverse": [],
+    "mx": [
+      {
+        "exchange": "mx.qalaa.example",
+        "priority": 10
+      }
+    ],
+    "txt": [
+      "v=spf1 -all"
+    ],
+    "error": null
+  },
+  "reverse": {
+    "query": "192.168.1.1",
+    "addresses": [
+      {
+        "address": "192.168.1.1",
+        "family": 4,
+        "class": "private"
+      }
+    ],
+    "reverse": [
+      "router.lan"
+    ],
+    "mx": [],
+    "txt": [],
+    "error": null
+  },
+  "lookupError": {
+    "query": "nope!",
+    "addresses": [],
+    "reverse": [],
+    "mx": [],
+    "txt": [],
+    "error": "That is not a host name or an IP address."
+  },
+  "interfaces": {
+    "interfaces": [
+      {
+        "name": "eth0",
+        "addresses": [
+          "192.168.1.20"
+        ],
+        "mac": "aa:bb:cc:dd:ee:ff",
+        "rxBytes": 1000000,
+        "txBytes": 250000,
+        "rxPackets": 900,
+        "txPackets": 400,
+        "errors": 0,
+        "drops": 2
+      }
+    ],
+    "checkedAt": "2026-12-04T10:00:00.000Z"
+  },
+  "silent": {
+    "silentUntil": "2026-12-04T12:00:00.000Z"
+  }
+}

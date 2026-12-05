@@ -717,6 +717,26 @@ pub fn progress_text(scanned: u32, found: u32, lang: Lang) -> String {
         .replace("{found}", &found.to_string())
 }
 
+/// Arabic words for each finding rule the engine can raise (data/findings-ar.json; a Vitest test
+/// checks every rule in the engine has an entry).
+static FINDINGS_AR: std::sync::LazyLock<std::collections::HashMap<String, (String, String)>> = std::sync::LazyLock::new(|| {
+    let table: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../data/findings-ar.json")).unwrap_or_default();
+    table
+        .into_iter()
+        .filter_map(|(rule, v)| Some((rule, (v.get("title")?.as_str()?.to_owned(), v.get("detail")?.as_str()?.to_owned()))))
+        .collect()
+});
+
+/// A finding's title and detail in the reader's language: the engine's English, or the Arabic
+/// words for its rule when there are some.
+pub fn finding_words(rule: &str, title: &str, detail: &str, lang: Lang) -> (String, String) {
+    match (lang, FINDINGS_AR.get(rule)) {
+        (Lang::Ar, Some((t, d))) => (t.clone(), d.clone()),
+        _ => (title.to_owned(), detail.to_owned()),
+    }
+}
+
 /// The file inspector's text: every finding, the engines, the fingerprint.
 pub fn inspector_text(d: &ScanDetails, now: i64, lang: Lang) -> String {
     let mut lines = vec![
@@ -732,12 +752,9 @@ pub fn inspector_text(d: &ScanDetails, now: i64, lang: Lang) -> String {
             s => s.to_owned(),
         };
         let member = f.member.as_ref().map(|m| format!(" ({m})")).unwrap_or_default();
-        let detail = if f.detail.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", f.detail)
-        };
-        lines.push(format!("• [{severity}] {}{member}{detail}", f.title));
+        let (title, detail) = finding_words(&f.rule, &f.title, &f.detail, lang);
+        let detail = if detail.is_empty() { String::new() } else { format!(": {detail}") };
+        lines.push(format!("• [{severity}] {title}{member}{detail}"));
     }
     lines.push(format!("{} {}", t(lang, "scan.engines"), d.engines.join(", ")));
     if let Some(sha) = &d.sha256 {
@@ -2779,6 +2796,22 @@ mod tests {
             toggle_request("cloudLookup", true),
             ("settings.update", serde_json::json!({ "cloudLookup": true }))
         );
+    }
+
+    #[test]
+    fn findings_are_shown_in_arabic_when_there_are_words_for_them() {
+        let (title, detail) = finding_words("eicar", "EICAR test file", "The standard test pattern.", Lang::Ar);
+        assert_eq!(title, "ملف اختبار مضاد الفيروسات EICAR");
+        assert!(!detail.is_empty());
+        assert_eq!(
+            finding_words("eicar", "EICAR test file", "x", Lang::En),
+            ("EICAR test file".to_owned(), "x".to_owned())
+        );
+        assert_eq!(
+            finding_words("not_a_rule", "Title", "Detail", Lang::Ar),
+            ("Title".to_owned(), "Detail".to_owned())
+        );
+        assert!(FINDINGS_AR.len() > 60);
     }
 
     #[test]

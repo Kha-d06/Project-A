@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { FINDINGS_AR } from "../src/renderer/i18n";
+// The native window's Arabic words for each finding (qalaa-command shows them in Arabic).
+const FINDINGS_AR = JSON.parse(readFileSync(new URL("../../desktop-native/crates/qalaa-command/data/findings-ar.json", import.meta.url), "utf8")) as Record<string, { title: string; detail: string }>;
 
 describe("Arabic findings", () => {
   it("cover every rule the engine can emit", () => {

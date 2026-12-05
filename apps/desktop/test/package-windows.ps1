@@ -17,8 +17,14 @@ function WaitFor($seconds, $what, [scriptblock]$test) {
   Fail "timed out waiting for $what"
 }
 function Ipc($method) { node test/ipc-call.mjs $method 2>$null }
+# Start-Process -Wait waits for the whole process tree, and the installer leaves the tray running:
+# wait for the installer process itself.
+function RunAndWait($file, $arguments) {
+  $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+  if (-not $p.WaitForExit(300000)) { Fail "$file didn't finish in 5 minutes" }
+}
 
-Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+RunAndWait $setup "/S"
 foreach ($f in "qalaa-daemon.exe", "qalaa-tray.exe", "qalaa-command.exe", "qalaa-ipc-gate.exe", "qalaa-scan.exe", "Uninstall Qalaa.exe") {
   if (-not (Test-Path (Join-Path $dir $f))) { Fail "$f installed" }
 }
@@ -44,13 +50,13 @@ if (-not $updates.installs) { Fail "an installed copy can install signed updates
 Ok "updates: installs signed updates (none offered without a pinned release key: $($updates.update.state))"
 
 # Upgrade: the installer again over the running copy.
-Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+RunAndWait $setup "/S"
 WaitFor 60 "the service after the upgrade" { (Ipc "home.get") -ne $null }
 $tasks = schtasks /Query /FO CSV /NH 2>$null | Select-String "Qalaa"
 if (($tasks | Measure-Object).Count -ne 1) { Fail "one task after the upgrade: $tasks" }
 Ok "reinstalled over the running copy: one task, the service answers again"
 
-Start-Process -FilePath (Join-Path $dir "Uninstall Qalaa.exe") -ArgumentList "/S", "_?=$dir" -Wait
+RunAndWait (Join-Path $dir "Uninstall Qalaa.exe") @("/S", "_?=$dir")
 Start-Sleep -Seconds 2
 if (schtasks /Query /TN "\Qalaa\Background service" 2>$null) { Fail "the task removed" }
 if (Test-Path "HKCU:\Software\Classes\qalaa") { Fail "qalaa:// handler removed" }

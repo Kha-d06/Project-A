@@ -24,7 +24,8 @@ use qalaa_command::view::{
     privacy_view, progress_text, protection_view, quarantine_view, scan_view, system_view, vpn_view, PaletteEntry,
 };
 use qalaa_command::view::{
-    backup_progress_text, backup_result_text, schedule_params, settings_change, settings_view, toggle_request, SettingsData,
+    backup_progress_text, backup_result_text, notification_request, schedule_params, settings_change, settings_view, toggle_request,
+    SettingsData,
 };
 use qalaa_command::{
     apply_home, now_secs, set_behaviour, set_brokers, set_browsing, set_credentials, set_deep, set_language, set_mail, set_network,
@@ -562,6 +563,7 @@ fn settings_data(c: &mut Client<Stream>) -> Result<SettingsData, IpcError> {
         backup: c.call::<BackupStatus>("backup.get", None)?,
         remote: c.call::<qalaa_ipc::RemoteStatus>("remote.get", None).ok(),
         startup: c.call::<qalaa_ipc::StartupStatus>("startup.get", None).ok(),
+        notifications: c.call::<qalaa_ipc::NotificationStatus>("notifications.get", None).ok(),
     })
 }
 
@@ -674,6 +676,14 @@ fn settings_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
         "keep" => app.get_set_keep_input().to_string(),
         _ => String::new(),
     };
+    if action == "notifications" {
+        // Fewer notifications (important only, or none) needs a verified caller, like other
+        // switches that hide alerts; the service says so if this window isn't one.
+        if let Some(params) = notification_request(app.get_set_notify_index()) {
+            settings_call(app, state, "notifications.set", Some(params), |_| {});
+        }
+        return;
+    }
     if let Some(change) = settings_change(action, index, &text) {
         update(change);
         return;

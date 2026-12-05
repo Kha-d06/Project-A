@@ -1763,6 +1763,8 @@ pub struct SettingsData {
     pub remote: Option<qalaa_ipc::RemoteStatus>,
     /// `startup.get`; None from a service that doesn't answer it.
     pub startup: Option<qalaa_ipc::StartupStatus>,
+    /// `notifications.get`; None from a service that doesn't answer it.
+    pub notifications: Option<qalaa_ipc::NotificationStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1785,6 +1787,12 @@ pub struct SettingsPageView {
     pub theme: String,
     /// 0 follow the system, 1 light, 2 dark.
     pub theme_index: i32,
+    /// Desktop notifications: 0 all, 1 important, 2 off.
+    pub notify_index: i32,
+    /// The service answers `notifications.get` (the selector is shown only then).
+    pub notify_available: bool,
+    /// What the system said about the last notification, or "".
+    pub notify_text: String,
     pub device_name: String,
     pub server_url: String,
     /// Cloud lookup, ClamAV, automatic updates, remote scans.
@@ -1975,8 +1983,12 @@ pub fn settings_view(data: &SettingsData, now: i64, lang: Lang) -> SettingsPageV
             )
         })
         .collect();
+    let (notify_index, notify_available, notify_text) = notification_view(data.notifications.as_ref(), now, lang);
     SettingsPageView {
         version: fill(lang, "set.version", &[("v", s.version.clone())]),
+        notify_index,
+        notify_available,
+        notify_text,
         language: match s.language.as_str() {
             "en" => 1,
             "ar" => 2,
@@ -2057,6 +2069,39 @@ pub fn settings_change(action: &str, index: i32, text: &str) -> Option<serde_jso
         "keep" => text.trim().parse::<u32>().ok().map(|n| json!({ "backupKeep": n })),
         _ => None,
     }
+}
+
+/// The notification level for the selector's position, as `notifications.set` takes it.
+pub fn notification_request(index: i32) -> Option<serde_json::Value> {
+    let level = ["all", "important", "off"].get(usize::try_from(index).ok()?)?;
+    Some(serde_json::json!({ "level": level }))
+}
+
+/// The selector's position and the last-delivery line for the Settings page.
+pub fn notification_view(status: Option<&qalaa_ipc::NotificationStatus>, now: i64, lang: Lang) -> (i32, bool, String) {
+    let Some(status) = status else { return (1, false, String::new()) };
+    let index = match status.level.as_str() {
+        "all" => 0,
+        "off" => 2,
+        _ => 1,
+    };
+    let mut parts = Vec::new();
+    if let Some(last) = &status.last_delivery {
+        let key = format!("set.notify.{}", last.outcome);
+        let outcome = match t(lang, &key) {
+            "?" => last.outcome.clone(),
+            words => words.to_owned(),
+        };
+        parts.push(fill(
+            lang,
+            "set.notify.last",
+            &[("outcome", outcome), ("when", relative(Some(&last.at), now, lang))],
+        ));
+    }
+    if status.pending > 0 {
+        parts.push(fill(lang, "set.notify.pending", &[("n", status.pending.to_string())]));
+    }
+    (index, true, parts.join(" "))
 }
 
 /// The request a Settings switch sends: start at login has its own method; the rest are settings.
@@ -2763,6 +2808,7 @@ mod tests {
             backup: serde_json::from_value(json["backup"].clone()).expect("backup"),
             remote: None,
             startup: None,
+            notifications: None,
         }
     }
 
@@ -2812,6 +2858,39 @@ mod tests {
             ("Title".to_owned(), "Detail".to_owned())
         );
         assert!(FINDINGS_AR.len() > 60);
+    }
+
+    #[test]
+    fn notification_level_selector_reads_the_service_and_sends_its_method() {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/notifications.json")).expect("fixture");
+        let mut status: qalaa_ipc::NotificationStatus = serde_json::from_value(json["status"].clone()).expect("status");
+        let now = parse_iso("2026-12-04T10:05:00.000Z").expect("now");
+        assert_eq!(
+            notification_view(None, now, Lang::En),
+            (1, false, String::new()),
+            "hidden without the service"
+        );
+        let (index, available, text) = notification_view(Some(&status), now, Lang::En);
+        assert_eq!((index, available), (1, true));
+        assert!(text.starts_with("Last notification: shown by the system"), "{text}");
+        assert!(text.contains("2 waiting for the tray icon"), "{text}");
+        for (level, want) in [("all", 0), ("important", 1), ("off", 2)] {
+            status.level = level.into();
+            assert_eq!(notification_view(Some(&status), now, Lang::Ar).0, want);
+        }
+        status.last_delivery = Some(qalaa_ipc::NoticeDelivery {
+            at: "2026-12-04T10:00:00.000Z".into(),
+            outcome: "denied".into(),
+            detail: None,
+        });
+        status.pending = 0;
+        let (_, _, ar) = notification_view(Some(&status), now, Lang::Ar);
+        assert!(ar.contains("حظرته إعدادات الإشعارات"), "{ar}");
+        assert_eq!(notification_request(0), Some(serde_json::json!({ "level": "all" })));
+        assert_eq!(notification_request(2), Some(serde_json::json!({ "level": "off" })));
+        assert_eq!(notification_request(3), None);
+        assert_eq!(notification_request(-1), None);
     }
 
     #[test]

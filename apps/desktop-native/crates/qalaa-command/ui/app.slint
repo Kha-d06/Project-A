@@ -48,7 +48,7 @@ export struct ReportsLabels {
     format: string, save: string, notice: string, open-folder: string,
 }
 export struct SettingsLabels {
-    title: string, general: string, language: string, theme: string, device-name: string, server: string, save: string,
+    title: string, general: string, language: string, theme: string, notifications: string, device-name: string, server: string, save: string,
     protective-note: string, schedules: string, scan-schedule: string, backup-schedule: string, hour: string, keep: string,
     silent-note: string, silent-1h: string, silent-8h: string, silent-end: string, web: string, web-intro: string, web-vault: string, web-groups: string, web-breaches: string,
     acct-title: string, acct-intro: string, acct-code: string, acct-code-hint: string, acct-link: string, acct-unlink: string,
@@ -422,6 +422,11 @@ export component App inherits Window {
     in property <SettingsLabels> set-labels;
     in property <[string]> set-langs;
     in property <[string]> set-themes;
+    // Desktop notifications: all, important, off; and what the system said about the last one.
+    in property <[string]> set-notify-levels;
+    in-out property <int> set-notify-index;
+    in property <bool> set-notify-available;
+    in property <string> set-notify-text;
     in property <[string]> set-freqs;
     in property <[string]> set-days;
     in property <[string]> set-hours;
@@ -2249,7 +2254,19 @@ export component App inherits Window {
                                         selected => { root.settings-action("theme", ""); }
                                     }
                                 }
+                                if set-notify-available: VerticalLayout {
+                                    spacing: 4px;
+                                    Muted { text: set-labels.notifications; font-size: 12px; }
+                                    ComboBox {
+                                        model: set-notify-levels;
+                                        current-index <=> root.set-notify-index;
+                                        accessible-label: set-labels.notifications;
+                                        enabled: !busy;
+                                        selected => { root.settings-action("notifications", ""); }
+                                    }
+                                }
                             }
+                            if set-notify-available && set-notify-text != "": Muted { text: set-notify-text; font-size: 12px; }
                             Muted { text: set-labels.device-name; font-size: 12px; }
                             HorizontalLayout {
                                 spacing: 8px;

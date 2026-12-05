@@ -45,8 +45,8 @@ Notifications.
 
 **Steps:** save the EICAR test file (from eicar.org) into Downloads, or scan a
 folder containing it from the Scan page. (The default notification level,
-"important", shows threats; the native window has no control for the level
-yet, only the `notifications.set` IPC method.)
+"Important only", shows threats; Settings → General → Desktop notifications
+changes it.)
 
 **Expected:** a toast titled "Threat moved to quarantine", "Possible threat
 found" or "Scan finished" (with a threat count) appears, attributed to **Qalaa** with its icon (AppUserModelID

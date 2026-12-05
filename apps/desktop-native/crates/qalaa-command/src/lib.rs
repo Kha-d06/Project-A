@@ -224,6 +224,7 @@ pub fn settings_labels(lang: Lang) -> SettingsLabels {
         general: s("set.general"),
         language: s("set.language"),
         theme: s("set.theme"),
+        notifications: s("set.notifications"),
         device_name: s("set.device_name"),
         server: s("set.server"),
         save: s("set.save"),
@@ -288,6 +289,7 @@ fn set_settings_language(app: &App, lang: Lang) {
     app.set_set_labels(settings_labels(lang));
     app.set_set_langs(keys(&["set.lang.auto", "set.lang.en", "set.lang.ar"]));
     app.set_set_themes(keys(&["set.theme.system", "set.theme.light", "set.theme.dark"]));
+    app.set_set_notify_levels(keys(&["set.notify.all", "set.notify.important", "set.notify.off"]));
     app.set_set_freqs(keys(&["set.freq.off", "set.freq.daily", "set.freq.weekly"]));
     app.set_set_days(keys(&[
         "set.day.0",
@@ -306,6 +308,9 @@ pub fn set_settings(app: &App, view: &SettingsPageView) {
     app.set_set_version(view.version.clone().into());
     app.set_set_lang_index(view.language);
     app.set_set_theme_index(view.theme_index);
+    app.set_set_notify_index(view.notify_index);
+    app.set_set_notify_available(view.notify_available);
+    app.set_set_notify_text(view.notify_text.clone().into());
     app.set_theme_pref(view.theme.clone().into());
     app.set_set_device_input(view.device_name.clone().into());
     app.set_set_server_input(view.server_url.clone().into());

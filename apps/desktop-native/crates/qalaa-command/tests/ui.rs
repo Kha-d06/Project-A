@@ -757,6 +757,7 @@ fn command_centre_interface() {
         backup: serde_json::from_value(set_json["backup"].clone()).expect("backup"),
         remote: None,
         startup: None,
+        notifications: None,
     };
     let set_now = parse_iso("2026-11-30T09:00:00Z").expect("time");
     app.window().set_size(slint::LogicalSize::new(1100.0, 6000.0));
@@ -769,6 +770,28 @@ fn command_centre_interface() {
     }
     assert!(!labelled(&app, "Language").is_empty(), "combo box labelled");
     assert!(!labelled(&app, "Appearance").is_empty(), "combo box labelled");
+    // Desktop notifications: only shown where the service answers notifications.get.
+    assert!(
+        labelled(&app, "Desktop notifications").is_empty(),
+        "hidden without the service's answer"
+    );
+    let notify_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/notifications.json")).expect("notifications fixture");
+    set_data.notifications = Some(serde_json::from_value(notify_json["status"].clone()).expect("status"));
+    qalaa_command::set_settings(&app, &qalaa_command::view::settings_view(&set_data, set_now, Lang::En));
+    let notify = labelled(&app, "Desktop notifications");
+    assert!(!notify.is_empty(), "the level selector, found by its accessible label");
+    assert_eq!(app.get_set_notify_index(), 1, "important only");
+    assert!(
+        !labelled(&app, "Last notification: shown by the system (just now).").is_empty()
+            || app.get_set_notify_text().starts_with("Last notification: shown by the system")
+    );
+    // In Arabic, the same selector under its Arabic label.
+    qalaa_command::set_language(&app, Lang::Ar);
+    qalaa_command::set_settings(&app, &qalaa_command::view::settings_view(&set_data, set_now, Lang::Ar));
+    assert!(!labelled(&app, "إشعارات سطح المكتب").is_empty(), "Arabic accessible label");
+    qalaa_command::set_language(&app, Lang::En);
+    qalaa_command::set_settings(&app, &qalaa_command::view::settings_view(&set_data, set_now, Lang::En));
     assert!(!labelled(&app, "Linked to me@example.com on https://qalaa.example").is_empty());
     // Remote scans can't be switched on where the service doesn't run the remote agent.
     assert_eq!(

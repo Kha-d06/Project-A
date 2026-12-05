@@ -52,6 +52,9 @@
     },
     "@typescript-eslint/eslint-plugin": {
       "ignore": "7.0.16"
+    },
+    "@eslint/eslintrc": {
+      "ignore": "5.3.2"
     }
   }
 }

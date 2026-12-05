@@ -24,6 +24,19 @@ function RunAndWait($file, $arguments) {
   if (-not $p.WaitForExit(300000)) { Fail "$file didn't finish in 5 minutes" }
 }
 
+# The README's and release notes' PowerShell checksum check, exactly as published, on this installer.
+$sums = Join-Path (Split-Path $setup) "SHA256SUMS.txt"
+$name = Split-Path $setup -Leaf
+"$((Get-FileHash -Algorithm SHA256 $setup).Hash.ToLower())  $name" | Set-Content -NoNewline -Encoding ascii $sums
+Push-Location (Split-Path $setup)
+$file = $name
+$expected = (Select-String -Path SHA256SUMS.txt -Pattern ("^([0-9a-f]{64})  " + [regex]::Escape($file) + "$")).Matches[0].Groups[1].Value
+$actual = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
+$result = if ($expected -and $actual -eq $expected) { "OK: $file" } else { "MISMATCH or not listed: $file" }
+Pop-Location
+if ($result -ne "OK: $name") { Fail "the documented checksum check: $result" }
+Ok "the documented PowerShell checksum check works ($result)"
+
 RunAndWait $setup "/S"
 foreach ($f in "qalaa-daemon.exe", "qalaa-tray.exe", "qalaa-command.exe", "qalaa-ipc-gate.exe", "qalaa-scan.exe", "Uninstall Qalaa.exe") {
   if (-not (Test-Path (Join-Path $dir $f))) { Fail "$f installed" }

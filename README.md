@@ -23,6 +23,60 @@ Nothing is ever reported as "safe".
 > app and organisation accounts are not built; see [Roadmap](#roadmap). The code has tests but has not had an
 > independent security review, so it is not yet production-ready.
 
+## Downloads & Releases
+
+> [!WARNING]
+> **Unsigned Preview Build.** Current preview builds are not yet signed with Windows or Apple code-signing certificates. The offline update-signing key ceremony is also pending. Operating systems may display security warnings when installing or launching these builds. Verify downloaded files using the published SHA-256 checksums. Do not interpret checksum verification as proof of publisher identity.
+
+**Latest release:** <https://github.com/Kha-d06/Project-A/releases/latest>
+**Checksums:** `SHA256SUMS.txt` on the same release (<https://github.com/Kha-d06/Project-A/releases/latest/download/SHA256SUMS.txt>)
+
+No release has been published yet, so both links show "Not Found" until the
+first `v*` tag is released (see [docs/distribution.md](docs/distribution.md)).
+Each release page has its release notes, the list of supported systems below,
+and every file with its checksum. `<version>` below is the release's version,
+for example `0.2.0` for tag `v0.2.0`.
+
+| System | Release file |
+| --- | --- |
+| Windows 10/11, 64-bit | `Qalaa-Setup-<version>-x64.exe` (per-user installer, no administrator rights) |
+| macOS 12 or newer, Apple silicon | `Qalaa-<version>-mac-aarch64.dmg` |
+| Debian, Ubuntu, Mint, 64-bit | `qalaa_<version>_amd64.deb` |
+| Any 64-bit Linux | `qalaa-<version>-linux-x86_64.tar.gz` (portable) |
+| Android 10 or newer | `Qalaa-<app version>.apk` (`-debug.apk` while there is no release keystore) |
+| Chrome, Edge, Brave / Firefox | `qalaa-extension-<extension version>-chrome.zip` / `qalaa-extension-<extension version>-firefox.xpi` |
+| Thunderbird | `qalaa-thunderbird-<add-on version>.xpi` |
+
+The Android app, the browser extension and the Thunderbird add-on have their own
+version numbers; the desktop files carry the release's.
+
+### Verify a download
+
+Download `SHA256SUMS.txt` into the same folder as the file, then:
+
+```sh
+# Linux: checks every listed file you downloaded, skips the rest
+sha256sum --ignore-missing -c SHA256SUMS.txt
+# (or, with every file of the release downloaded: sha256sum -c SHA256SUMS.txt)
+
+# macOS: one file
+grep "  Qalaa-<version>-mac-aarch64.dmg$" SHA256SUMS.txt | shasum -a 256 -c
+# (or, with every file of the release downloaded: shasum -a 256 -c SHA256SUMS.txt)
+```
+
+```powershell
+# Windows PowerShell
+$file = "Qalaa-Setup-<version>-x64.exe"
+$expected = (Select-String -Path SHA256SUMS.txt -Pattern ("^([0-9a-f]{64})  " + [regex]::Escape($file) + "$")).Matches[0].Groups[1].Value
+$actual = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
+if ($expected -and $actual -eq $expected) { "OK: $file" } else { "MISMATCH or not listed: $file" }
+```
+
+A SHA-256 match shows the file is exactly the one published on the release
+(not damaged or swapped in transit). It does not show who published it: that
+is what cryptographic code signing proves (Windows Authenticode, Apple
+Developer ID), and these preview builds are not code-signed yet.
+
 ## What works today
 
 **Link scanner.** For a submitted URL, Qalaa:

@@ -34,6 +34,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/check-no-private-keys.py
+      - name: The tag matches the version the packages are named with
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match apps/desktop/package.json ($version)."; exit 1; }
       - name: Update-signing key pinned?
         run: |
           if grep -Eq 'RELEASE_KEYS: string\[\] = \[\s*\]' apps/desktop/src/engine/release-verify.ts; then
@@ -86,7 +91,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
       - name: Release builds of the native programs
         working-directory: apps/desktop-native
-        run: cargo build --release --locked -p qalaa-command -p qalaa-tray -p qalaa-guardian-pet -p qalaa-scan -p qalaa-ipc-gate -p qalaa-dns
+        run: |
+          # Linux: the same flags as scripts/reproducibility/build-all.sh, so the published
+          # packages are the reproducible ones (docs/reproducible-builds.md).
+          if [ "$RUNNER_OS" = Linux ]; then
+            export CARGO_INCREMENTAL=0
+            export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/qalaa --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo -C link-arg=-Wl,--build-id=none"
+          fi
+          cargo build --release --locked -p qalaa-command -p qalaa-tray -p qalaa-guardian-pet -p qalaa-scan -p qalaa-ipc-gate -p qalaa-dns
       - name: Tests and the background service
         working-directory: apps/desktop
         run: npm ci && npm test && npm run build
@@ -267,19 +279,62 @@ jobs:
     needs: [desktop, android, extensions, sbom]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
           merge-multiple: true
-      - name: Create the GitHub release
+      - name: Every required file is there
+        run: |
+          ls -la files
+          missing=0
+          for pattern in 'Qalaa-Setup-*-x64.exe' 'Qalaa-*-mac-*.dmg' 'Qalaa-*-mac-*.zip' 'qalaa_*_amd64.deb' \
+                         'qalaa-*-linux-x86_64.tar.gz' 'Qalaa-*.apk' 'qalaa-extension-*-chrome.zip' \
+                         'qalaa-extension-*-firefox.xpi' 'qalaa-thunderbird-*.xpi' '*.cdx.json'; do
+            if ! compgen -G "files/$pattern" > /dev/null; then echo "::error::Missing release file: $pattern"; missing=1; fi
+          done
+          [ "$missing" = 0 ]
+      - name: Checksums from the final files, checked again independently
+        run: |
+          cd files
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          sha256sum --strict -c SHA256SUMS.txt
+          # One line per file, and every file has a line.
+          test "$(($(ls | wc -l) - 1))" -eq "$(wc -l < SHA256SUMS.txt)"
+          for f in *; do [ "$f" = SHA256SUMS.txt ] || grep -q "  $f\$" SHA256SUMS.txt || { echo "::error::$f has no checksum"; exit 1; }; done
+          # An independent second implementation (Python's hashlib) must agree.
+          python3 - <<'PY'
+          import hashlib, pathlib, sys
+          bad = 0
+          for line in pathlib.Path("SHA256SUMS.txt").read_text().splitlines():
+              digest, name = line.split("  ", 1)
+              if hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() != digest:
+                  print(f"::error::{name}: checksum mismatch"); bad = 1
+          sys.exit(bad)
+          PY
+      - name: Release notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sed -e "s/{{VERSION}}/$version/g" .github/release-notes.md > notes.md
+      - name: Upload as a draft, check what GitHub stored, then publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ls -la files
-          # Checksums of the final files exactly as they will be published, then checked again
-          # independently before anything is uploaded.
-          (cd files && sha256sum -- * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
-          (cd files && sha256sum --strict -c SHA256SUMS.txt)
-          test "$(($(ls files | wc -l) - 1))" -eq "$(wc -l < files/SHA256SUMS.txt)"
-          gh release create "$GITHUB_REF_NAME" files/* \
-            --repo "$GITHUB_REPOSITORY" --title "Qalaa $GITHUB_REF_NAME" --generate-notes
+          tag="$GITHUB_REF_NAME"
+          # A draft first: nothing is public until every file is uploaded and checked.
+          gh release create "$tag" files/* --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Qalaa $tag (unsigned preview)" --notes-file notes.md --generate-notes
+          gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | \"\\(.name) \\(.size) \\(.digest // \"\")\"" > uploaded.txt
+          bad=0
+          for f in files/*; do
+            name="$(basename "$f")"
+            line="$(grep -F "$name " uploaded.txt | head -n 1 || true)"
+            size="$(stat -c %s "$f")"
+            [ -n "$line" ] || { echo "::error::$name was not uploaded"; bad=1; continue; }
+            [ "$(echo "$line" | cut -d' ' -f2)" = "$size" ] || { echo "::error::$name: uploaded size differs"; bad=1; }
+            digest="$(echo "$line" | cut -d' ' -f3)"
+            if [ -n "$digest" ] && [ "$digest" != "sha256:$(sha256sum "$f" | cut -d' ' -f1)" ]; then echo "::error::$name: uploaded digest differs"; bad=1; fi
+          done
+          if [ "$bad" != 0 ]; then echo "::error::The draft release $tag was left unpublished."; exit 1; fi
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

@@ -1,15 +1,17 @@
 "use client";
 
-import { Download, Laptop, Puzzle } from "lucide-react";
+import { Download, ExternalLink, FileCheck2, Laptop, Puzzle } from "lucide-react";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { PLATFORM_ANCHOR, usePlatform } from "@/components/site/platform-download";
 import { ButtonLink } from "@/components/ui/button";
+import { Alert } from "@/components/ui/alert";
 import { Panel, PanelHeader } from "@/components/ui/panel";
 import { cn } from "@/lib/cn";
 import { type AndroidRelease, type DesktopReleases, parseAndroid, parseReleaseManifest } from "@/lib/downloads";
 import { useI18n } from "@/lib/i18n/client";
 import { linuxFamily } from "@/lib/platform";
+import { LATEST_CHECKSUMS_URL, LATEST_RELEASE_URL } from "@/lib/releases";
 
 interface Available {
   desktop: DesktopReleases | null;
@@ -124,12 +126,43 @@ export function DownloadView() {
           </p>
         )}
       </div>
+      <Alert tone="warning" title={d.unsignedTitle}>
+        {d.unsignedBody}
+      </Alert>
+
+      <Panel>
+        <PanelHeader title={<span className="flex items-center gap-2" id="github-releases"><Download aria-hidden className="size-5" />{d.releasesTitle}</span>} />
+        <div className="space-y-3 p-5">
+          <p className="text-sm text-ink-muted">{d.releasesBody}</p>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={LATEST_RELEASE_URL}
+              rel="noopener"
+              className="inline-flex items-center gap-2 rounded-control bg-accent px-4 py-2 text-sm font-medium text-accent-ink hover:bg-accent-strong"
+            >
+              <ExternalLink aria-hidden className="size-4" />
+              {d.releasesButton}
+            </a>
+            <a
+              href={LATEST_CHECKSUMS_URL}
+              rel="noopener"
+              className="inline-flex items-center gap-2 rounded-control border border-line-strong bg-surface px-4 py-2 text-sm font-medium text-ink hover:bg-surface-sunken"
+            >
+              <FileCheck2 aria-hidden className="size-4" />
+              <span dir="ltr">{d.checksumsLink}</span>
+            </a>
+          </div>
+          <p className="text-xs text-ink-faint">{d.checksumsHint}</p>
+          <p className="text-xs text-ink-faint">{d.notYetReleased}</p>
+        </div>
+      </Panel>
+
       {!available ? (
         <p className="text-ink-muted">{d.loading}</p>
       ) : (
         <>
           <Panel>
-            <PanelHeader title={<span className="flex items-center gap-2" id="desktop"><Laptop aria-hidden className="size-5" />{d.desktop}</span>} />
+            <PanelHeader title={<span className="flex items-center gap-2" id="desktop"><Laptop aria-hidden className="size-5" />{d.desktop} · {d.serverCopies}</span>} />
             <div className="grid gap-4 p-5 md:grid-cols-3">
               <PlatformSection id="windows" title={d.windows} hint={d.windowsHint} current={platform === "windows"}>
                 {desktop?.windows ? (

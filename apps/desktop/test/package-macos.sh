@@ -15,6 +15,10 @@ wait_for() {
   fail "timed out waiting for $what"
 }
 
+# The README's and release notes' macOS checksum check, exactly as published.
+(cd release-native && shasum -a 256 "$(basename "$dmg")" > SHA256SUMS.txt && grep "  $(basename "$dmg")$" SHA256SUMS.txt | shasum -a 256 -c) || fail "the documented checksum check"
+ok "the documented macOS checksum check works"
+
 mount=$(hdiutil attach -nobrowse -readonly "$dmg" | tail -n 1 | sed 's/.*\(\/Volumes\/.*\)$/\1/')
 mkdir -p "$HOME/Applications"
 rm -rf "$app"

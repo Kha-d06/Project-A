@@ -60,7 +60,7 @@ claim didn't hold up).
 
 **Open, no external dependency** (next):
 - Device timing for the Argon2id parameters.
-- The desktop `npm audit` gate (see QA-28 and QA-30).
+- The desktop `npm audit` gate (QA-28 and QA-30: closed for the desktop with Electron's removal; cross-spawn still in the web linter until 12 Dec).
 
 Related specifications: [update signing](update-signing.md), [vault cryptography](vault-crypto.md),
 [security notes](security.md) (per-feature design, including URL-checking privacy).
@@ -422,14 +422,16 @@ Severity follows impact × exploitability for this product's users. "Confidence"
 - **Checked** in a packaged AppImage: the old folder was moved, and the token was written where the native client reads it.
 - **Tests:** `test/ipc-authorize.test.ts`.
 
-**QA-28 · Desktop `npm audit --audit-level=high` gate fails: Medium (high) · Open (waiting on the dependency age rule)**
+**QA-28 · cross-spawn (critical) in development tooling: Medium (high) · Desktop: closed (5 Dec 2026, Electron removed). Web: open until 12 Dec 2026 23:09 UTC**
+- **Update 5 Dec 2026:** electron-builder was removed with Electron (`2d9e14a`), so cross-spawn is gone from `apps/desktop` and the desktop audit gate passes (0 vulnerabilities, CI). It is still in `apps/web` through `eslint` (development only; the web job's gate `npm audit --omit=dev --audit-level=high` passes). Fixed in 7.1.1, published 28 Nov 2026 23:09 UTC: eligible under the two-week rule from 12 Dec 2026 23:09 UTC.
 - **What:** GHSA-ghv9-86vm-4v8m (critical), command injection when cross-spawn 7.0.6 spawns batch files on Windows.
 - **Where it comes in:** through electron-builder, a build-time dev dependency. `npm audit --omit=dev` reports 0 vulnerabilities for what ships.
 - **Fix:** the fixed versions (7.1.0 to 7.1.2) were published 28–29 Nov 2026. Under the rule that dependencies are at least two weeks old, they can be pinned (with an npm `overrides` entry) from about 12 Dec 2026.
 - **Until then:** the desktop CI job's audit step fails, and the steps after it (Linux packaging) are skipped. The gate was not weakened.
 - **Exposure meanwhile:** the Windows release build runs electron-builder with Qalaa's own configuration, not with input from users.
 
-**QA-30 · Desktop `npm audit --audit-level=high` gate also fails on tar: High · Open (waiting on the dependency age rule)**
+**QA-30 · tar (high) in the Electron build tools: High · Closed (5 Dec 2026, Electron removed)**
+- **Update 5 Dec 2026:** tar came only through electron-builder; it is no longer in any lockfile. The related minimatch advisories in `apps/web`'s linter: the two moderate ones fixed (`3300676`); GHSA-3924-r96c-gp9w (low) waits for minimatch 11.0.10 (eligible 14 Dec 2026).
 - **What:** about 20 node-tar advisories (high), among them GHSA-p96f-8xj2-g85p, GHSA-mpg7-vg3p-wc3m and GHSA-hqgx-p3r3-2cfg: symlink and PAX-header handling that lets a crafted archive write outside the extraction folder. Installed: tar 7.5.23.
 - **Where it comes in:** electron-builder 26.18.1 → app-builder-lib (`tar ^7.5.7`) and @electron/rebuild → node-gyp. Build-time dev dependencies only; `npm audit --omit=dev` reports 0 vulnerabilities for what ships. electron-builder unpacks archives it downloads itself (Electron, tool binaries, checked against their checksums), not archives from users.
 - **Fix:** every advisory is fixed only in tar 8.0.2 or later (the 7.x line has no fix; 7.5.24 closes one advisory). 8.0.2 was published 28 Nov 2026, so under the two-week rule it can be pinned from 12 Dec 2026. It is a major version above app-builder-lib's range, so the `overrides` entry needs a packaging run (AppImage, .deb, Windows installer) before it is accepted.

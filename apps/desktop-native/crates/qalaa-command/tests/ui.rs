@@ -757,6 +757,7 @@ fn command_centre_interface() {
         backup: serde_json::from_value(set_json["backup"].clone()).expect("backup"),
         remote: None,
         startup: None,
+        notifications: None,
     };
     let set_now = parse_iso("2026-11-30T09:00:00Z").expect("time");
     app.window().set_size(slint::LogicalSize::new(1100.0, 6000.0));
@@ -846,6 +847,39 @@ fn command_centre_interface() {
     labelled(&app, "Link")[0].invoke_accessible_default_action();
     assert_eq!(labelled(&app, "Back up now")[0].accessible_enabled(), Some(true));
     assert_eq!(set_calls.borrow().last().map(|c| c.0.as_str()), Some("link"));
+
+    // Desktop notifications: no selector from a service without notifications.get; otherwise the
+    // level, the last delivery in plain words, and a choice that is sent.
+    assert!(labelled(&app, "Desktop notifications").is_empty());
+    let notif_json: serde_json::Value =
+        serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/notifications.json")).expect("notifications fixture");
+    let mut notif_status: qalaa_ipc::NotificationStatus =
+        serde_json::from_value(notif_json["status"].clone()).expect("notification status");
+    notif_status.last_delivery.as_mut().expect("delivery").outcome = "denied".into();
+    set_data.notifications = Some(notif_status);
+    let notif_now = parse_iso("2026-12-04T12:00:00Z").expect("time");
+    qalaa_command::set_settings(&app, &qalaa_command::view::settings_view(&set_data, notif_now, Lang::En));
+    let combo = labelled(&app, "Desktop notifications")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(i_slint_core::items::AccessibleRole::Combobox))
+        .expect("selector labelled");
+    assert_eq!(combo.accessible_value().as_deref(), Some("Important alerts only"));
+    assert_eq!(combo.accessible_enabled(), Some(true));
+    assert!(!labelled(
+        &app,
+        "The last notification was blocked by the system 2 hours ago. Allow notifications for Qalaa in the system settings to see them."
+    )
+    .is_empty());
+    combo.mock_single_click(i_slint_core::platform::PointerEventButton::Left);
+    let all = labelled(&app, "All alerts");
+    assert!(!all.is_empty(), "the choices are listed");
+    all[0].mock_single_click(i_slint_core::platform::PointerEventButton::Left);
+    assert_eq!(app.get_set_notif_index(), 0);
+    assert_eq!(set_calls.borrow().last(), Some(&("notifications".to_owned(), String::new())));
+    assert_eq!(
+        qalaa_command::view::notification_level_params(app.get_set_notif_index()),
+        Some(serde_json::json!({ "level": "all" }))
+    );
     app.window().set_size(slint::LogicalSize::new(1100.0, 2400.0));
 
     // --- Monitor: native charts, processes with confirmation, services, logs.
@@ -1114,4 +1148,15 @@ fn command_centre_interface() {
     arabic.set_page("settings".into());
     assert!(!labelled(&arabic, "اللغة").is_empty(), "combo box labelled");
     assert!(!labelled(&arabic, "المظهر").is_empty(), "combo box labelled");
+    qalaa_command::set_settings(&arabic, &qalaa_command::view::settings_view(&set_data, notif_now, Lang::Ar));
+    let combo = labelled(&arabic, "إشعارات سطح المكتب")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(i_slint_core::items::AccessibleRole::Combobox))
+        .expect("notifications selector in Arabic");
+    assert_eq!(combo.accessible_value().as_deref(), Some("التنبيهات المهمة فقط"));
+    assert!(!labelled(
+        &arabic,
+        "حظر النظام آخر إشعار منذ 2 ساعة. اسمح لقلعة بالإشعارات في إعدادات النظام لتراها."
+    )
+    .is_empty());
 }

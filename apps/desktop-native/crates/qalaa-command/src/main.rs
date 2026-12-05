@@ -24,7 +24,8 @@ use qalaa_command::view::{
     privacy_view, progress_text, protection_view, quarantine_view, scan_view, system_view, vpn_view, PaletteEntry,
 };
 use qalaa_command::view::{
-    backup_progress_text, backup_result_text, schedule_params, settings_change, settings_view, toggle_request, SettingsData,
+    backup_progress_text, backup_result_text, notification_level_params, schedule_params, settings_change, settings_view, toggle_request,
+    SettingsData,
 };
 use qalaa_command::{
     apply_home, now_secs, set_behaviour, set_brokers, set_browsing, set_credentials, set_deep, set_language, set_mail, set_network,
@@ -553,7 +554,7 @@ fn brokers(app: &App, state: &Arc<State>, method: &'static str, params: Option<s
     });
 }
 
-/// The Settings page's four replies.
+/// The Settings page's replies.
 fn settings_data(c: &mut Client<Stream>) -> Result<SettingsData, IpcError> {
     Ok(SettingsData {
         settings: c.call::<SettingsView>("settings.get", None)?,
@@ -562,6 +563,7 @@ fn settings_data(c: &mut Client<Stream>) -> Result<SettingsData, IpcError> {
         backup: c.call::<BackupStatus>("backup.get", None)?,
         remote: c.call::<qalaa_ipc::RemoteStatus>("remote.get", None).ok(),
         startup: c.call::<qalaa_ipc::StartupStatus>("startup.get", None).ok(),
+        notifications: c.call::<qalaa_ipc::NotificationStatus>("notifications.get", None).ok(),
     })
 }
 
@@ -654,11 +656,38 @@ fn settings_call(app: &App, state: &Arc<State>, method: &'static str, params: Op
     });
 }
 
+/// Sends the notification level, then redraws Settings from the service either way: fewer
+/// notifications needs a verified caller, and a refusal must not leave the new choice showing.
+fn notification_level(app: &App, state: &Arc<State>, index: i32) {
+    let Some(params) = notification_level_params(index) else {
+        return;
+    };
+    let shared = Arc::clone(state);
+    on_client(
+        app,
+        state,
+        move |c| {
+            let refused = c.call_raw("notifications.set", Some(params)).err().map(|e| e.to_string());
+            Ok((refused, settings_data(c)?))
+        },
+        move |app, _, (refused, data)| {
+            show_settings(app, &shared, &data);
+            if let Some(message) = refused {
+                app.set_notice(message.into());
+            }
+        },
+    );
+}
+
 fn settings_action(app: &App, state: &Arc<State>, action: &str, arg: &str) {
     if action == "silent" {
         // Starting silent mode needs a verified caller; the reply is the Home model that shows it.
         let hours = arg.parse::<u32>().unwrap_or(0).min(24);
         call(app, state, "home.silent", Some(json!({ "hours": hours })));
+        return;
+    }
+    if action == "notifications" {
+        notification_level(app, state, app.get_set_notif_index());
         return;
     }
     let update = |params: serde_json::Value| settings_call(app, state, "settings.update", Some(params), |_| {});

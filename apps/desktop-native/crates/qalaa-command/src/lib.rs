@@ -237,6 +237,8 @@ pub fn settings_labels(lang: Lang) -> SettingsLabels {
         silent_1h: s("set.silent_1h"),
         silent_8h: s("set.silent_8h"),
         silent_end: s("set.silent_end"),
+        notif: s("set.notif"),
+        notif_hint: s("set.notif_hint"),
         web: s("set.web"),
         web_intro: s("set.web_intro"),
         web_vault: s("set.web_vault"),
@@ -299,6 +301,7 @@ fn set_settings_language(app: &App, lang: Lang) {
         "set.day.6",
     ]));
     app.set_set_kinds(keys(&["set.kind.quick", "set.kind.full"]));
+    app.set_set_notifs(keys(&["set.notif.all", "set.notif.important", "set.notif.off"]));
     app.set_set_hours(strings((0..24).map(|h| format!("{h:02}:00")).collect()));
 }
 
@@ -321,6 +324,11 @@ pub fn set_settings(app: &App, view: &SettingsPageView) {
         })
         .collect();
     app.set_set_toggles(ModelRc::from(Rc::new(VecModel::from(toggles))));
+    app.set_set_notif_available(view.notifications.is_some());
+    if let Some(n) = &view.notifications {
+        app.set_set_notif_index(n.level);
+        app.set_set_notif_delivery(n.delivery.clone().into());
+    }
     app.set_set_scan_freq(view.scan.frequency);
     app.set_set_scan_day(view.scan.day);
     app.set_set_scan_hour(view.scan.hour);

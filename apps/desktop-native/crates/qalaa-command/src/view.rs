@@ -1763,6 +1763,48 @@ pub struct SettingsData {
     pub remote: Option<qalaa_ipc::RemoteStatus>,
     /// `startup.get`; None from a service that doesn't answer it.
     pub startup: Option<qalaa_ipc::StartupStatus>,
+    /// `notifications.get`; None from a service that doesn't answer it.
+    pub notifications: Option<qalaa_ipc::NotificationStatus>,
+}
+
+/// The desktop notifications choice on the Settings page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotificationLevelView {
+    /// 0 all alerts, 1 important only, 2 none.
+    pub level: i32,
+    /// What the system said about the last notification, in plain words.
+    pub delivery: String,
+}
+
+/// The notification levels, in the order the selector lists them.
+const NOTIFICATION_LEVELS: [&str; 3] = ["all", "important", "off"];
+
+pub fn notification_level_view(status: &qalaa_ipc::NotificationStatus, now: i64, lang: Lang) -> NotificationLevelView {
+    // An unknown level is shown as the service's default.
+    let level = NOTIFICATION_LEVELS.iter().position(|l| *l == status.level).unwrap_or(1);
+    let delivery = match &status.last_delivery {
+        None => t(lang, "set.notif_never").to_owned(),
+        Some(d) => {
+            let key = match d.outcome.as_str() {
+                "delivered" => "set.notif_delivered",
+                "denied" => "set.notif_denied",
+                "unsupported" => "set.notif_unsupported",
+                _ => "set.notif_failed",
+            };
+            // The detail is the system's own message: not shown, it isn't in the reader's language.
+            fill(lang, key, &[("when", relative(Some(&d.at), now, lang))])
+        }
+    };
+    NotificationLevelView {
+        level: i32::try_from(level).unwrap_or(1),
+        delivery,
+    }
+}
+
+/// The `notifications.set` parameters for the selector's choice, or None for an index it doesn't list.
+pub fn notification_level_params(index: i32) -> Option<serde_json::Value> {
+    let level = NOTIFICATION_LEVELS.get(usize::try_from(index).ok()?)?;
+    Some(serde_json::json!({ "level": level }))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1789,6 +1831,8 @@ pub struct SettingsPageView {
     pub server_url: String,
     /// Cloud lookup, ClamAV, automatic updates, remote scans.
     pub toggles: Vec<ToggleView>,
+    /// None from a service that doesn't answer `notifications.get`.
+    pub notifications: Option<NotificationLevelView>,
     pub scan: ScheduleView,
     /// 0 quick, 1 full.
     pub scan_kind: i32,
@@ -1991,6 +2035,7 @@ pub fn settings_view(data: &SettingsData, now: i64, lang: Lang) -> SettingsPageV
         device_name: s.device_name.clone(),
         server_url: s.server_url.clone(),
         toggles,
+        notifications: data.notifications.as_ref().map(|n| notification_level_view(n, now, lang)),
         scan: schedule_view(&s.scan_schedule, s.next_scan.as_deref(), now, lang),
         scan_kind: i32::from(s.scheduled_scan_kind == "full"),
         backup_schedule: schedule_view(&s.backup_schedule, s.next_backup.as_deref(), now, lang),
@@ -2763,7 +2808,59 @@ mod tests {
             backup: serde_json::from_value(json["backup"].clone()).expect("backup"),
             remote: None,
             startup: None,
+            notifications: None,
         }
+    }
+
+    #[test]
+    fn notification_level_reads_the_fixture_and_says_what_the_system_did() {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../qalaa-ipc/tests/fixtures/notifications.json")).expect("fixture");
+        let mut status: qalaa_ipc::NotificationStatus = serde_json::from_value(json["status"].clone()).expect("status");
+        let now = parse_iso("2026-12-04T12:00:00.000Z").expect("now");
+        let mut data = settings_fixture();
+        assert_eq!(
+            settings_view(&data, now, Lang::En).notifications,
+            None,
+            "an older service: no selector"
+        );
+        data.notifications = Some(status.clone());
+        let view = settings_view(&data, now, Lang::En).notifications.expect("selector");
+        assert_eq!(view.level, 1, "important only");
+        assert_eq!(view.delivery, "The last notification was shown 2 hours ago.");
+        let ar = settings_view(&data, now, Lang::Ar).notifications.expect("selector");
+        assert_eq!(ar.delivery, "عُرض آخر إشعار منذ 2 ساعة.");
+
+        for (outcome, en) in [
+            ("denied", "blocked by the system 2 hours ago. Allow notifications for Qalaa"),
+            ("unsupported", "can't show notifications (last tried 2 hours ago)"),
+            ("failed", "couldn't be shown (2 hours ago)"),
+            ("something-new", "couldn't be shown"),
+        ] {
+            let delivery = status.last_delivery.as_mut().expect("delivery");
+            delivery.outcome = outcome.into();
+            delivery.detail = Some("org.freedesktop.Notifications: ServiceUnknown".into());
+            let view = notification_level_view(&status, now, Lang::En);
+            assert!(view.delivery.contains(en), "{outcome}: {}", view.delivery);
+            assert!(!view.delivery.contains("freedesktop"), "the system's own message isn't shown");
+            let ar = notification_level_view(&status, now, Lang::Ar);
+            assert_ne!(ar.delivery, view.delivery, "{outcome} in Arabic");
+        }
+        status.last_delivery = None;
+        assert_eq!(
+            notification_level_view(&status, now, Lang::En).delivery,
+            "No notification has been shown yet."
+        );
+        for (level, index) in [("all", 0), ("important", 1), ("off", 2), ("unknown", 1)] {
+            status.level = level.into();
+            assert_eq!(notification_level_view(&status, now, Lang::En).level, index, "{level}");
+        }
+
+        assert_eq!(notification_level_params(0), Some(serde_json::json!({ "level": "all" })));
+        assert_eq!(notification_level_params(1), Some(serde_json::json!({ "level": "important" })));
+        assert_eq!(notification_level_params(2), Some(serde_json::json!({ "level": "off" })));
+        assert_eq!(notification_level_params(3), None);
+        assert_eq!(notification_level_params(-1), None);
     }
 
     #[test]

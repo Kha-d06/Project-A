@@ -50,7 +50,7 @@ export struct ReportsLabels {
 export struct SettingsLabels {
     title: string, general: string, language: string, theme: string, device-name: string, server: string, save: string,
     protective-note: string, schedules: string, scan-schedule: string, backup-schedule: string, hour: string, keep: string,
-    silent-note: string, silent-1h: string, silent-8h: string, silent-end: string, web: string, web-intro: string, web-vault: string, web-groups: string, web-breaches: string,
+    silent-note: string, silent-1h: string, silent-8h: string, silent-end: string, notif: string, notif-hint: string, web: string, web-intro: string, web-vault: string, web-groups: string, web-breaches: string,
     acct-title: string, acct-intro: string, acct-code: string, acct-code-hint: string, acct-link: string, acct-unlink: string,
     acct-unlink-confirm: string, cancel: string, upd-title: string, upd-check: string, upd-install: string, upd-download-page: string,
     bak-title: string, bak-intro: string, bak-folders: string, bak-folder-path: string, bak-add: string, bak-remove: string,
@@ -426,6 +426,11 @@ export component App inherits Window {
     in property <[string]> set-days;
     in property <[string]> set-hours;
     in property <[string]> set-kinds;
+    in property <[string]> set-notifs;
+    // Desktop notifications: false from a service that doesn't answer notifications.get.
+    in property <bool> set-notif-available;
+    in-out property <int> set-notif-index: 1;
+    in property <string> set-notif-delivery;
     in property <string> set-version;
     in-out property <int> set-lang-index;
     in-out property <int> set-theme-index;
@@ -2272,6 +2277,23 @@ export component App inherits Window {
                                     toggled => { root.settings-action(self.checked ? "on" : "off", toggle.key); }
                                 }
                                 Muted { text: toggle.hint; font-size: 12px; }
+                            }
+                            if root.set-notif-available: VerticalLayout {
+                                spacing: 4px;
+                                Muted { text: set-labels.notif; font-size: 12px; }
+                                HorizontalLayout {
+                                    alignment: Theme.rtl ? end : start;
+                                    ComboBox {
+                                        min-width: 220px;
+                                        model: set-notifs;
+                                        current-index <=> root.set-notif-index;
+                                        accessible-label: set-labels.notif;
+                                        enabled: !busy;
+                                        selected => { root.settings-action("notifications", ""); }
+                                    }
+                                }
+                                Text { text: root.set-notif-delivery; color: Theme.ink; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; accessible-role: text; accessible-label: root.set-notif-delivery; }
+                                Muted { text: set-labels.notif-hint; font-size: 12px; }
                             }
                             Muted { text: set-labels.protective-note; font-size: 12px; }
                         }

@@ -1,15 +1,15 @@
 # Qalaa native desktop
 
-The native replacement for the Electron interface in `apps/desktop`. No browser
-engine: Rust and [Slint](https://slint.dev) (royalty-free licence; the About
+Qalaa's desktop programs. No browser engine: Rust and [Slint](https://slint.dev) (royalty-free licence; the About
 page shows the "Made with Slint" credit it requires).
 
 ```
 crates/qalaa-ipc       client for qalaa-ipc, the local protocol to the background service
 crates/qalaa-command   the command centre window: Home, Scan, Quarantine, Protection, Security posture, Privacy,
                        Email, Browsing check, Home network, VPN,
-                       Ports, Credentials, Behaviour, Brokers, About (the rest of the classic views are being ported)
+                       Ports, Credentials, Behaviour, Brokers, Monitor, Tools, History and reports, Settings, About
 crates/qalaa-guardian-pet   Qalaa Guardian, the optional desktop mascot with quick actions
+crates/qalaa-tray      tray icon, desktop notifications and the qalaa:// link handler
 ```
 
 ## How it fits together
@@ -18,8 +18,8 @@ The scanning engine stays in TypeScript (`apps/desktop/src/engine`). It runs as
 a headless background service, `apps/desktop/dist/daemon.js`, which serves
 `apps/desktop/src/core` over a Unix socket (mode 0600) or a per-user Windows
 named pipe. Clients say `hello` with a token from a file only the user can read.
-While the classic Electron app runs it serves the same methods itself, so the
-native window works with either; only one of them ever runs.
+It starts at login (systemd user unit, LaunchAgent or a logon task) and only
+one runs per user (docs/desktop-lifecycle.md).
 
 `crates/qalaa-ipc/tests/fixtures/home.json` is written from the TypeScript Home
 model and decoded by the Rust tests, so the two sides can't drift apart.
@@ -142,8 +142,6 @@ by default.
   that still have the same hash. Settings shows the last contact with the
   server and how many requests the account made. Turning remote scans on stays
   a setting that needs a verified caller.
-- Before Electron can go, every classic `ipcMain` channel still has to be
-  audited against `src/core` (Phase 3 in docs/native-migration-checklist.md).
 - Fonts: the window asks for IBM Plex Sans and falls back to the system font;
   the font files are not bundled yet. Tabular numerals are not set yet.
 - Right-to-left: alignment and the order of the main regions are mirrored by

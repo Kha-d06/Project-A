@@ -1,20 +1,42 @@
 /** Reading the update manifests the server publishes under /downloads/. */
 
-export interface DesktopRelease {
-  version: string;
+export interface DesktopFile {
   file: string;
-  sha512: string | null;
+  /** Base64 SHA-512, as the release manifest lists it. */
+  sha512: string;
 }
 
-/** electron-builder's latest*.yml: version, then the first file entry. */
-export function parseManifest(yaml: string): DesktopRelease | null {
-  const version = /^version:\s*['"]?([0-9][\w.\-]*)['"]?\s*$/m.exec(yaml)?.[1];
-  const file = /^\s*-\s*url:\s*['"]?([^'"\s]+)['"]?\s*$/m.exec(yaml)?.[1] ?? /^path:\s*['"]?([^'"\s]+)/m.exec(yaml)?.[1];
-  if (!version || !file) return null;
-  const sha512 = /^\s*sha512:\s*(\S+)\s*$/m.exec(yaml)?.[1] ?? null;
-  // Only plain file names: the page builds the link itself under /downloads/.
-  if (!/^[\w.\- ]+$/.test(file)) return null;
-  return { version, file, sha512 };
+export interface DesktopReleases {
+  version: string;
+  windows: DesktopFile | null;
+  mac: DesktopFile | null;
+  deb: DesktopFile | null;
+  portable: DesktopFile | null;
+}
+
+/**
+ * release-manifest.json (the file the desktop app's updater checks against its
+ * signature): the version and each package by name. Only plain file names are
+ * accepted; the page builds every link itself under /downloads/desktop/.
+ */
+export function parseReleaseManifest(json: unknown): DesktopReleases | null {
+  if (!json || typeof json !== "object") return null;
+  const m = json as { format?: unknown; product?: unknown; version?: unknown; files?: unknown };
+  if (m.format !== 1 || m.product !== "qalaa-desktop" || typeof m.version !== "string" || !/^[0-9][\w.-]*$/.test(m.version) || !Array.isArray(m.files)) return null;
+  const listed: DesktopFile[] = [];
+  for (const f of m.files as unknown[]) {
+    const entry = f as { name?: unknown; sha512?: unknown };
+    if (typeof entry?.name !== "string" || typeof entry.sha512 !== "string" || !/^[\w.\-]+$/.test(entry.name)) continue;
+    listed.push({ file: entry.name, sha512: entry.sha512 });
+  }
+  const pick = (test: RegExp) => listed.find((f) => test.test(f.file)) ?? null;
+  return {
+    version: m.version,
+    windows: pick(/^Qalaa-Setup-.*\.exe$/),
+    mac: pick(/^Qalaa-.*-mac-.*\.dmg$/),
+    deb: pick(/^qalaa_.*\.deb$/),
+    portable: pick(/^qalaa-.*-linux-.*\.tar\.gz$/),
+  };
 }
 
 export interface AndroidRelease {
@@ -32,7 +54,3 @@ export function parseAndroid(json: unknown): AndroidRelease | null {
   return { version, file, sha256 };
 }
 
-/** The .deb and .rpm sit next to the AppImage with predictable names. */
-export function linuxPackages(version: string): { deb: string; rpm: string } {
-  return { deb: `Qalaa-Desktop-${version}-amd64.deb`, rpm: `Qalaa-Desktop-${version}-x86_64.rpm` };
-}

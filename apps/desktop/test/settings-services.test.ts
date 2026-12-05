@@ -18,7 +18,7 @@ import { BackupService } from "../src/core/backup-service";
 import type { Keychain } from "../src/core/keychain";
 import { ScheduleService } from "../src/core/schedule-service";
 import { SettingsService, WEB_PAGES, webLinks } from "../src/core/settings-service";
-import { UpdateService, manifestName, manifestUpdater } from "../src/core/update-service";
+import { UpdateService } from "../src/core/update-service";
 import { AccountLinkError, type LinkedAccount } from "../src/engine/account";
 import { createBackup, pruneBackups, readBackup } from "../src/engine/backup";
 import { type DesktopSettings, defaultSettings } from "../src/engine/settings";
@@ -369,38 +369,6 @@ describe("schedule service", () => {
 });
 
 describe("update service", () => {
-  it("names the release manifest for each system", () => {
-    expect(manifestName("win32")).toBe("latest.yml");
-    expect(manifestName("darwin")).toBe("latest-mac.yml");
-    expect(manifestName("linux")).toBe("latest-linux.yml");
-  });
-
-  function fetcher(body: string, status = 200): { fetch: typeof fetch; urls: string[] } {
-    const urls: string[] = [];
-    return { urls, fetch: (async (url: string) => (urls.push(String(url)), new Response(body, { status }))) as unknown as typeof fetch };
-  }
-
-  it("the background service only reports a newer version; it never installs", async () => {
-    const f = fetcher("version: 2.0.0\nfiles: []\n");
-    const updater = manifestUpdater({ platform: "linux", version: "1.0.0", serverUrl: () => "https://qalaa.example/", development: false, fetcher: f.fetch });
-    const service = new UpdateService({ version: "1.0.0", updater, autoUpdate: () => true });
-    const status = await service.check();
-    expect(f.urls).toEqual(["https://qalaa.example/downloads/desktop/latest-linux.yml"]);
-    expect(status).toMatchObject({ update: { state: "manual", version: "2.0.0", reason: "download" }, installs: false, canInstall: false });
-    await expect(service.install()).rejects.toMatchObject({ code: "not_ready" });
-  });
-
-  it("reports up to date, server errors, and never checks from a development copy", async () => {
-    const same = manifestUpdater({ platform: "win32", version: "2.0.0", serverUrl: () => "https://q.example", development: false, fetcher: fetcher("version: 2.0.0\n").fetch, now: () => new Date("2026-01-01T00:00:00Z") });
-    expect(await same.check()).toEqual({ state: "none", checkedAt: "2026-01-01T00:00:00.000Z" });
-    const broken = manifestUpdater({ platform: "win32", version: "1.0.0", serverUrl: () => "https://q.example", development: false, fetcher: fetcher("", 503).fetch });
-    expect(await broken.check()).toMatchObject({ state: "error" });
-    const f = fetcher("version: 9.0.0\n");
-    const dev = manifestUpdater({ platform: "linux", version: "dev", serverUrl: () => "https://q.example", development: true, fetcher: f.fetch });
-    expect(await dev.check()).toMatchObject({ state: "manual", reason: "development" });
-    expect(f.urls).toEqual([]);
-  });
-
   it("installs only a verified update the host itself can install", async () => {
     let state: { state: "ready"; version: string } | { state: "idle" } = { state: "idle" };
     let installed = 0;

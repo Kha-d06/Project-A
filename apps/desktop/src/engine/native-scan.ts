@@ -48,11 +48,10 @@ const EXE = process.platform === "win32" ? "qalaa-scan.exe" : "qalaa-scan";
 const MAX_OUTPUT = 1024 * 1024;
 
 export async function findNativeScanner(env: NodeJS.ProcessEnv = process.env, execPath = process.execPath, exists = (p: string) => access(p).then(() => true, () => false)): Promise<string | null> {
-  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   const candidates = [
     env.QALAA_SCAN_BINARY,
     join(dirname(execPath), EXE),
-    resources ? join(resources, "bin", EXE) : undefined,
+    
     ...(env.PATH ?? "").split(delimiter).filter(Boolean).map((d) => join(d, EXE)),
   ];
   for (const c of candidates) if (c && (await exists(c))) return c;

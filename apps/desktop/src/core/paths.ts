@@ -32,7 +32,7 @@ export function validPipeName(name: string): boolean {
 export function dataDirFor(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
   if (env.QALAA_DATA_DIR) return env.QALAA_DATA_DIR;
   if (env.SENTINEL_DESKTOP_PROFILE) return env.SENTINEL_DESKTOP_PROFILE;
-  // The packaged Electron app's userData folder, so both read the same files.
+  // The folder name earlier versions used, so an upgrade keeps its settings and history.
   const name = "Qalaa Desktop";
   if (platform === "win32") return join(env.APPDATA ?? join(homedir(), "AppData", "Roaming"), name);
   if (platform === "darwin") return join(homedir(), "Library", "Application Support", name);
@@ -58,19 +58,13 @@ export function ipcPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, data
 export async function findIpcGate(
   env: NodeJS.ProcessEnv = process.env,
   execPath: string = process.execPath,
-  resourcesPath: string | undefined = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
   platform: NodeJS.Platform = process.platform,
   exists: (path: string) => Promise<boolean> = (p) => access(p, constants.X_OK).then(() => true, () => false),
 ): Promise<string | null> {
   const exe = platform === "win32" ? "qalaa-ipc-gate.exe" : "qalaa-ipc-gate";
-  const candidates = [env.QALAA_IPC_GATE, join(dirname(execPath), exe), resourcesPath ? join(resourcesPath, "bin", exe) : undefined];
+  const candidates = [env.QALAA_IPC_GATE, join(dirname(execPath), exe)];
   for (const candidate of candidates) if (candidate && isAbsolute(candidate) && (await exists(candidate))) return candidate;
   return null;
-}
-
-/** True inside a packaged Qalaa app (Electron, not the development `electron .` run). */
-export function isPackagedRuntime(proc: NodeJS.Process & { resourcesPath?: string; defaultApp?: boolean } = process): boolean {
-  return Boolean(proc.resourcesPath) && !proc.defaultApp && !/[\\/]node_modules[\\/]electron[\\/]/.test(proc.execPath);
 }
 
 /**

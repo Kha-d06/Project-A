@@ -17,8 +17,9 @@ server doesn't hold, so a compromised server can't push code.
 | Then | `qalaa-scan verify` on the assembled folder, atomic swap | install only when the person clicks Install; never on quit |
 | Without a key | bundle updates refused | update shown as available, with a link to the download page; nothing installs itself |
 
-electron-updater's own SHA-512 check (from `latest.yml`) still runs. It protects
-against a broken download, not against the server.
+The native updater (`apps/desktop/src/core/native-updater.ts`) checks the
+signature first, then the file's size and SHA-512 against the signed manifest
+while it downloads, and once more right before installing.
 
 ## Release procedure (desktop)
 

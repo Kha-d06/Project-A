@@ -1,7 +1,6 @@
 /**
  * New listening-port alerts as a service: keeps the baseline file, checks on a
  * schedule, reports new listeners as `alert` events, and applies block rules.
- * Shared by the headless daemon and the Electron shell.
  */
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";

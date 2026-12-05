@@ -352,7 +352,7 @@ jobs:
       - name: macOS app and disk image
         if: runner.os == 'macOS'
         working-directory: apps/desktop
-        run: node scripts/package-native.mjs app
+        run: node scripts/package-native.mjs app && node scripts/package-native.mjs dmg
       - name: macOS app on a real system
         if: runner.os == 'macOS'
         working-directory: apps/desktop
@@ -372,6 +372,7 @@ jobs:
             apps/desktop/release-native/*.tar.gz
             apps/desktop/release-native/*.exe
             apps/desktop/release-native/*.dmg
+            apps/desktop/release-native/*.zip
             apps/desktop/release-native/stage/qalaa/files.json
           if-no-files-found: error
 
@@ -451,23 +452,15 @@ jobs:
       - name: IPC caller authentication as root (another user's connection must be refused by the gate)
         run: sudo -E env "PATH=$PATH" npx vitest run test/ipc-authorize.test.ts
       - run: npm run build
-      - name: End-to-end test in Electron
-        run: |
-          npm install --no-save playwright@1.63.0
-          sudo apt-get update && sudo apt-get install -y xvfb zsh
-          xvfb-run -a node test/e2e.mjs
       - name: Dependency vulnerability scan
         run: npm audit --audit-level=high
-      - name: Package for Linux (AppImage and .deb)
+      - name: No Electron or browser engine in the desktop suite
         run: |
-          mkdir -p native-bin && cp ../desktop-native/target/debug/qalaa-ipc-gate native-bin/
-          npx electron-builder --linux AppImage deb --publish never
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: qalaa-desktop-linux
-          path: |
-            apps/desktop/release/*.AppImage
-            apps/desktop/release/*.deb
+          ! grep -E '"(electron|electron-builder|electron-updater)"' package.json package-lock.json
+          ! grep -rlE "from \"electron\"|require\(\"electron\"\)" src
+          ! test -e src/main.ts && ! test -e src/renderer
+          # No browser engine in the native programs either.
+          ! grep -E '^name = "(wry|webview2|webview2-com|webkit2gtk|webkit2gtk-sys|tauri|tao|cef|javascriptcore-rs)"' ../desktop-native/Cargo.lock
 
   # Builds and starts the real Compose stack (Caddy, web, API, scan worker,
   # task worker, scheduler, PostgreSQL, Redis) and checks it end to end,

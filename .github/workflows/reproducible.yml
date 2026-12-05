@@ -96,20 +96,18 @@ jobs:
         run: |
           test "$(git -C a rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C b rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: squashfs-tools (for the AppImage's fixed timestamps)
-        run: sudo apt-get update && sudo apt-get install -y squashfs-tools
-      - name: Build A (.deb and AppImage, gate included)
+      - name: Linux build libraries
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+      - name: Build A (.deb and portable .tar.gz)
         run: npm_config_cache="$RUNNER_TEMP/npm-a" a/scripts/reproducibility/build-all.sh a out-a linux-packages
-      - name: Build B (.deb and AppImage, gate included)
+      - name: Build B (.deb and portable .tar.gz)
         run: npm_config_cache="$RUNNER_TEMP/npm-b" b/scripts/reproducibility/build-all.sh b out-b linux-packages
       - name: Compare
         run: python3 a/scripts/reproducibility/compare.py out-a out-b --report report-linux-packages.md
       - name: No world-writable files in the packages
         run: |
           if dpkg-deb -c out-a/linux-packages/*.deb | awk '$1 ~ /^-.......w./ || $1 ~ /^d.......w./' | grep .; then exit 1; fi
-          app=out-a/linux-packages/*.AppImage
-          chmod +x $app
-          if unsquashfs -o "$($app --appimage-offset)" -lln $app | awk '$1 ~ /^-.......w./ || $1 ~ /^d.......w./' | grep .; then exit 1; fi
+          if tar -tvzf out-a/linux-packages/*.tar.gz | awk '$1 ~ /^-.......w./ || $1 ~ /^d.......w./' | grep .; then exit 1; fi
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

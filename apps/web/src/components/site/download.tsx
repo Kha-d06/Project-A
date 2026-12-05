@@ -7,25 +7,24 @@ import { PLATFORM_ANCHOR, usePlatform } from "@/components/site/platform-downloa
 import { ButtonLink } from "@/components/ui/button";
 import { Panel, PanelHeader } from "@/components/ui/panel";
 import { cn } from "@/lib/cn";
-import { type AndroidRelease, type DesktopRelease, linuxPackages, parseAndroid, parseManifest } from "@/lib/downloads";
+import { type AndroidRelease, type DesktopReleases, parseAndroid, parseReleaseManifest } from "@/lib/downloads";
 import { useI18n } from "@/lib/i18n/client";
 import { linuxFamily } from "@/lib/platform";
 
 interface Available {
-  windows: DesktopRelease | null;
-  mac: DesktopRelease | null;
-  linux: DesktopRelease | null;
+  desktop: DesktopReleases | null;
   android: AndroidRelease | null;
 }
 
-async function manifest(path: string): Promise<DesktopRelease | null> {
+/** The release manifest the server publishes with the packages (and the app's updater checks). */
+async function manifest(): Promise<DesktopReleases | null> {
   try {
-    const response = await fetch(`/downloads/desktop/${path}`, { cache: "no-store" });
+    const response = await fetch("/downloads/desktop/release-manifest.json", { cache: "no-store" });
     if (!response.ok) {
       await response.body?.cancel(); // an unread error page would keep the connection busy
       return null;
     }
-    return parseManifest(await response.text());
+    return parseReleaseManifest(await response.json());
   } catch {
     return null;
   }
@@ -100,9 +99,7 @@ export function DownloadView() {
   );
 
   useEffect(() => {
-    Promise.all([manifest("latest.yml"), manifest("latest-mac.yml"), manifest("latest-linux.yml"), android()]).then(([windows, mac, linux, apk]) =>
-      setAvailable({ windows, mac, linux, android: apk }),
-    );
+    Promise.all([manifest(), android()]).then(([desktop, apk]) => setAvailable({ desktop, android: apk }));
   }, []);
 
   // Once the page knows the system, bring its section into view (unless a link chose one).
@@ -114,7 +111,7 @@ export function DownloadView() {
   const missing = <p className="text-sm text-ink-muted">{d.notPublished}</p>;
   const base = "/downloads/desktop/";
   const name = d.platformNames[platform] ?? d.platformNames.unknown!;
-  const packages = available?.linux ? linuxPackages(available.linux.version) : null;
+  const desktop = available?.desktop ?? null;
 
   return (
     <div className="mx-auto max-w-5xl space-y-8 px-4 py-12 sm:px-6">
@@ -135,41 +132,40 @@ export function DownloadView() {
             <PanelHeader title={<span className="flex items-center gap-2" id="desktop"><Laptop aria-hidden className="size-5" />{d.desktop}</span>} />
             <div className="grid gap-4 p-5 md:grid-cols-3">
               <PlatformSection id="windows" title={d.windows} hint={d.windowsHint} current={platform === "windows"}>
-                {available.windows ? (
+                {desktop?.windows ? (
                   <>
-                    <FileLink href={base + available.windows.file} label={d.version(available.windows.version)} />
-                    <Checksum label={d.sha512} value={available.windows.sha512} />
+                    <FileLink href={base + desktop.windows.file} label={d.version(desktop.version)} />
+                    <Checksum label={d.sha512} value={desktop.windows.sha512} />
                   </>
                 ) : missing}
               </PlatformSection>
               <PlatformSection id="macos" title={d.mac} hint={d.macHint} current={platform === "mac"}>
-                {available.mac ? (
+                {desktop?.mac ? (
                   <>
-                    <FileLink href={base + available.mac.file} label={d.version(available.mac.version)} />
-                    <Checksum label={d.sha512} value={available.mac.sha512} />
+                    <FileLink href={base + desktop.mac.file} label={d.version(desktop.version)} />
+                    <Checksum label={d.sha512} value={desktop.mac.sha512} />
                   </>
                 ) : missing}
               </PlatformSection>
               <PlatformSection id="linux" title={d.linux} hint={d.linuxHint} current={platform === "linux"}>
-                {available.linux && packages ? (
+                {desktop && (desktop.deb || desktop.portable) ? (
                   <div className="space-y-2">
                     <div className="flex flex-wrap gap-2">
-                      {/* The package for this distribution first, when the browser names it. */}
-                      <FileLink href={base + packages.deb} label={d.deb} secondary={family === "rpm"} />
-                      <FileLink href={base + packages.rpm} label={d.rpm} secondary={family !== "rpm"} />
-                      <FileLink href={base + available.linux.file} label={d.appImage} secondary={family !== null} />
+                      {/* The .deb first on Debian-family systems; the portable build runs anywhere. */}
+                      {desktop.deb && <FileLink href={base + desktop.deb.file} label={d.deb} secondary={family === "rpm"} />}
+                      {desktop.portable && <FileLink href={base + desktop.portable.file} label={d.portable} secondary={family === "deb"} />}
                     </div>
-                    <p className="text-xs text-ink-faint">{d.version(available.linux.version)}</p>
-                    <Checksum label={`${d.appImage} ${d.sha512}`} value={available.linux.sha512} />
+                    <p className="text-xs text-ink-faint">{d.version(desktop.version)}</p>
+                    {desktop.deb && <Checksum label={`.deb ${d.sha512}`} value={desktop.deb.sha512} />}
+                    {desktop.portable && <Checksum label={`${d.portable} ${d.sha512}`} value={desktop.portable.sha512} />}
                     <details className="text-sm">
                       <summary className="cursor-pointer text-ink">{d.linuxCommands}</summary>
                       <pre className="mt-2 overflow-x-auto rounded-control bg-surface-sunken p-3 font-mono text-xs text-ink" dir="ltr">
-{`# Debian, Ubuntu, Mint
-sudo apt install ./${packages.deb}
-# Fedora, openSUSE, RHEL
-sudo dnf install ./${packages.rpm}
-# Any distribution
-chmod +x ${available.linux.file} && ./${available.linux.file}`}
+{`${desktop.deb ? `# Debian, Ubuntu, Mint
+sudo apt install ./${desktop.deb.file}
+` : ""}${desktop.portable ? `# Any distribution
+tar -xzf ${desktop.portable.file}
+./qalaa/qalaa-daemon --startup enable-now && ./qalaa/qalaa-daemon --integration install` : ""}`}
                       </pre>
                     </details>
                   </div>
@@ -211,7 +207,7 @@ qalaa scan ~/Downloads`}
             </PlatformSection>
           </div>
 
-          {!available.windows && !available.mac && !available.linux && !available.android && <p className="text-sm text-ink-muted">{d.notPublishedHint}</p>}
+          {!available.desktop && !available.android && <p className="text-sm text-ink-muted">{d.notPublishedHint}</p>}
           <p className="text-sm text-ink-muted">{d.afterInstall}</p>
         </>
       )}

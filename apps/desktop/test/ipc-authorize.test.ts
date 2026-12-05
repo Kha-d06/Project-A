@@ -20,7 +20,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SENSITIVE_METHODS, needsVerifiedCaller } from "../src/core/authorize";
-import { findIpcGate, isPackagedRuntime } from "../src/core/paths";
+import { findIpcGate } from "../src/core/paths";
 import { type IpcServer, parseGateMessage, startIpcServer } from "../src/core/server";
 
 const servers: IpcServer[] = [];
@@ -75,18 +75,12 @@ describe("gate messages are parsed strictly", () => {
 describe("finding the gate", () => {
   it("never searches PATH, and needs an absolute, executable file", async () => {
     const seen: string[] = [];
-    const found = await findIpcGate({ PATH: "/usr/bin", QALAA_IPC_GATE: "relative/gate" }, "/opt/qalaa/qalaa", undefined, "linux", async (p) => (seen.push(p), false));
+    const found = await findIpcGate({ PATH: "/usr/bin", QALAA_IPC_GATE: "relative/gate" }, "/opt/qalaa/qalaa", "linux", async (p) => (seen.push(p), false));
     expect(found).toBeNull();
     expect(seen).toEqual(["/opt/qalaa/qalaa-ipc-gate"]);
-    expect(await findIpcGate({}, "/opt/qalaa/qalaa", "/opt/qalaa/resources", "linux", async (p) => p === "/opt/qalaa/resources/bin/qalaa-ipc-gate")).toBe("/opt/qalaa/resources/bin/qalaa-ipc-gate");
+    expect(await findIpcGate({}, "/opt/qalaa/qalaa-daemon", "linux", async (p) => p === "/opt/qalaa/qalaa-ipc-gate")).toBe("/opt/qalaa/qalaa-ipc-gate");
   });
 
-  it("packaged builds are told apart from development runs", () => {
-    expect(isPackagedRuntime({ resourcesPath: "/opt/q/resources", execPath: "/opt/q/qalaa" } as never)).toBe(true);
-    expect(isPackagedRuntime({ resourcesPath: "/x/node_modules/electron/dist/resources", execPath: "/x/node_modules/electron/dist/electron" } as never)).toBe(false);
-    expect(isPackagedRuntime({ resourcesPath: "/r", execPath: "/r/e", defaultApp: true } as never)).toBe(false);
-    expect(isPackagedRuntime({ execPath: "/usr/bin/node" } as never)).toBe(false);
-  });
 
   it("a packaged build without the gate refuses to start (no weaker listener)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "qalaa-gate-req-"));

@@ -2,30 +2,16 @@
   "name": "@sentinel/desktop",
   "version": "0.2.0",
   "private": true,
-  "description": "Qalaa Desktop: on-demand and Downloads-folder malware scanning with quarantine",
-  "main": "dist/main.js",
+  "description": "Qalaa's background service: scanning engine and protection, served to the native apps over qalaa-ipc",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "npm run build && node test/e2e.mjs",
-    "dist": "npm run build && electron-builder --publish never",
-    "dist:linux": "npm run build && electron-builder --linux --publish never",
-    "dist:win": "npm run build && electron-builder --win --publish never",
-    "dist:mac": "npm run build && electron-builder --mac --publish never"
+    "package": "node scripts/package-native.mjs"
   },
   "devDependencies": {
-    "@fontsource-variable/bricolage-grotesque": "5.3.0",
-    "@fontsource-variable/instrument-sans": "5.3.0",
-    "@fontsource-variable/jetbrains-mono": "5.3.0",
-    "@fontsource-variable/noto-kufi-arabic": "5.3.0",
-    "@fontsource-variable/noto-sans-arabic": "5.3.0",
     "@types/node": "^22.20.5",
     "@types/pngjs": "6.0.5",
-    "electron": "^44.10.1",
-    "electron-builder": "26.18.1",
-    "electron-updater": "6.8.12",
     "esbuild": "^0.28.2",
     "imapflow": "2.10.2",
     "jpeg-js": "0.4.4",
@@ -39,109 +25,5 @@
   "author": {
     "name": "Qalaa"
   },
-  "homepage": "https://github.com/Kha-d06/Project-A",
-  "build": {
-    "appId": "app.qalaa.desktop",
-    "productName": "Qalaa Desktop",
-    "copyright": "Qalaa",
-    "directories": {
-      "output": "release",
-      "buildResources": "build"
-    },
-    "files": [
-      "dist/**/*",
-      "package.json",
-      "!**/*.map"
-    ],
-    "asar": true,
-    "protocols": [
-      {
-        "name": "Qalaa SafePay",
-        "schemes": [
-          "qalaa"
-        ]
-      }
-    ],
-    "asarUnpack": [
-      "dist/cli.js",
-      "dist/onaccessd.py",
-      "dist/procwatchd.py"
-    ],
-    "publish": [
-      {
-        "provider": "generic",
-        "url": "https://qalaa.example.org/downloads/desktop"
-      }
-    ],
-    "linux": {
-      "target": [
-        "AppImage",
-        "deb",
-        "rpm"
-      ],
-      "category": "Security",
-      "icon": "build/icon.png",
-      "synopsis": "Malware scanning, ransomware watch and security checks",
-      "maintainer": "Qalaa <security@qalaa.example.org>",
-      "desktop": {
-        "entry": {
-          "StartupWMClass": "qalaa-desktop",
-          "Name": "Qalaa Desktop",
-          "Comment": "Malware scanning and security checks"
-        }
-      },
-      "executableName": "qalaa-desktop",
-      "syncDesktopName": true
-    },
-    "deb": {
-      "depends": [
-        "libnotify4",
-        "libsecret-1-0"
-      ],
-      "recommends": [
-        "clamav",
-        "p7zip-full"
-      ]
-    },
-    "rpm": {
-      "depends": [
-        "libnotify",
-        "libsecret"
-      ]
-    },
-    "win": {
-      "target": [
-        "nsis"
-      ],
-      "icon": "build/icon.png"
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true
-    },
-    "mac": {
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "category": "public.app-category.utilities",
-      "icon": "build/icon.png",
-      "hardenedRuntime": true
-    },
-    "executableName": "qalaa-desktop",
-    "artifactName": "Qalaa-Desktop-${version}-${arch}.${ext}",
-    "extraResources": [
-      {
-        "from": "native-bin",
-        "to": "bin",
-        "filter": [
-          "qalaa-ipc-gate",
-          "qalaa-ipc-gate.exe"
-        ]
-      }
-    ],
-    "afterPack": "./scripts/after-pack.cjs"
-  },
-  "desktopName": "qalaa-desktop.desktop"
+  "homepage": "https://github.com/Kha-d06/Project-A"
 }

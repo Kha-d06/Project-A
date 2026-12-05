@@ -136,7 +136,7 @@ There is no native Android app. Building one needs the Android SDK, which was no
 
 See [apps/extension/README.md](apps/extension/README.md).
 
-**Qalaa Desktop** (`apps/desktop`, Electron, Windows, macOS and Linux): on-demand file and folder scanning, a Downloads watcher, encrypted quarantine with restore, and English and Arabic. Engines:
+**Qalaa Desktop** (`apps/desktop` service and `apps/desktop-native` Rust apps, no browser engine, Windows, macOS and Linux): on-demand file and folder scanning, a Downloads watcher, encrypted quarantine with restore, and English and Arabic. Engines:
 - known-malware fingerprints from the server's hash list;
 - heuristics for disguised programs, droppers, risky PDFs, macros and archives;
 - ClamAV when installed;
@@ -187,7 +187,7 @@ Rules apply only to members who choose to follow the group's rules, and the comp
 ```text
 apps/web/                 Next.js website and dashboard (App Router, TypeScript, Tailwind)
 apps/extension/           Qalaa Protect browser extension (Manifest V3, TypeScript, esbuild)
-apps/desktop/             Qalaa Desktop scanner (Electron, TypeScript)
+apps/desktop/             Qalaa Desktop scanning engine and background service (TypeScript)
 services/api/             FastAPI service, Celery worker and scheduler (one Python package)
   app/analyzers/          URL, message and file analysis, verdict rules, SSRF-safe fetcher
   app/intel/              Threat-feed import, indicator lookup, provider adapters

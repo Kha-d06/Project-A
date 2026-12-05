@@ -1,9 +1,7 @@
 /**
- * A second, independent check on desktop app updates.
- *
- * electron-updater compares the download with a SHA-512 from latest.yml, but
- * latest.yml comes from the same server as the installer: whoever controls the
- * server controls both. So before an update may install, the app also requires:
+ * The check on desktop app updates. A hash list on the same server as the
+ * installer proves nothing (whoever controls the server controls both), so
+ * before an update may install, the app requires:
  *
  *  1. release-manifest.json and release-manifest.json.sig from the same feed;
  *  2. an ed25519 signature over the manifest's exact bytes by one of the keys

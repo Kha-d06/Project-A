@@ -1,5 +1,9 @@
 # Electron `ipcMain` audit (Phase 3)
 
+> **Electron was removed on 5 Dec 2026** after this audit and the native
+> lifecycle (docs/desktop-lifecycle.md, docs/native-lifecycle-matrix.md). This
+> file stays as the record of how each classic channel was replaced.
+
 Every channel the classic window's main process (`apps/desktop/src/main.ts`)
 handles, and what serves the same need over qalaa-ipc in the background
 service (`apps/desktop/src/core/handlers.ts`). Produced on 4 Dec 2026 from the
@@ -44,7 +48,7 @@ Known differences that remain, by design:
 - The VPN tunnel file isn't revealed natively.
 - Revealing a file in the file manager: the native app shows the full path.
 
-## Outside the channels: what the classic app does that nothing else does yet
+## Outside the channels (all done before the removal)
 
 Checked on 4 Dec 2026 against `main.ts`, `daemon.ts`, the native app and the
 release workflows. These block removing Electron, because today the classic

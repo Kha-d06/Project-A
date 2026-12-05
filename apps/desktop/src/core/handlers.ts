@@ -1,7 +1,7 @@
 /**
- * The methods the background service answers, shared by the headless daemon
- * and (until the native app reaches parity) the Electron shell. Each host
- * supplies the state; the logic lives here once.
+ * The methods the background service answers, (daemon.ts) to
+ * every native app over qalaa-ipc. The host supplies the state; the logic
+ * lives here once.
  */
 import { type HomeInput, type HomeModel, type HomeToggle, buildHome } from "./home";
 import type { AliasService } from "./alias-service";

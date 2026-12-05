@@ -1,11 +1,9 @@
 /**
  * One construction of the Security posture, Privacy, Email and Browsing check
- * services, used by both hosts: the headless background service (daemon.ts)
- * and the classic Electron window (main.ts). Whichever of them is running, the
- * native window and the classic renderer reach the same logic, state files and
- * keychain entry. What differs between the hosts (where settings live, which
- * language to answer in, how a privileged command runs, where the clipboard
- * guard is) comes in through `FeatureEnv`.
+ * services for the background service (daemon.ts). What depends on the host
+ * (where settings live, which language to answer in, how a privileged command
+ * runs, where the clipboard guard is) comes in through `FeatureEnv`, which
+ * the tests fill with fakes.
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";

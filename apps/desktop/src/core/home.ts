@@ -1,7 +1,7 @@
 /**
  * The Home view's model: what is protecting this computer, how fresh each check
- * is, what needs doing, and the quick toggles. Pure, so the daemon, the Electron
- * shell and the tests all compute it the same way.
+ * is, what needs doing, and the quick toggles. Pure, so the service and the
+ * tests compute it the same way.
  */
 export type CheckStatus = "ok" | "attention" | "off" | "unknown";
 

@@ -79,8 +79,7 @@ export async function findDnsFilter(env: NodeJS.ProcessEnv = process.env, execPa
   const { access } = await import("node:fs/promises");
   const { delimiter, dirname } = await import("node:path");
   const exe = process.platform === "win32" ? "qalaa-dns.exe" : "qalaa-dns";
-  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  const candidates = [env.QALAA_DNS_BINARY, join(dirname(execPath), exe), resources ? join(resources, "bin", exe) : undefined, ...(env.PATH ?? "").split(delimiter).filter(Boolean).map((d) => join(d, exe))];
+  const candidates = [env.QALAA_DNS_BINARY, join(dirname(execPath), exe), ...(env.PATH ?? "").split(delimiter).filter(Boolean).map((d) => join(d, exe))];
   for (const c of candidates) if (c && (await access(c).then(() => true, () => false))) return c;
   return null;
 }

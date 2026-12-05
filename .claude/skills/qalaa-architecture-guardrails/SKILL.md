@@ -14,17 +14,17 @@ compliant alternative instead of quietly bending the rule.
 |---|---|---|
 | `services/api` | FastAPI, SQLAlchemy, Postgres, Alembic, Celery | `ruff check . && ruff format --check . && mypy app && pytest` |
 | `apps/web` | Next.js 16 site, dashboard, PWA (read `node_modules/next/dist/docs` first) | `npm run lint && npm run typecheck && npm test && npm run build` |
-| `apps/desktop` | Scanning engine (`src/engine/*.ts`), Electron shell until native parity | `npm run typecheck && npm test && xvfb-run -a node test/e2e.mjs` |
+| `apps/desktop` | Scanning engine (`src/engine/*.ts`) and the background service (`src/core`, `daemon.ts`) | `npm run typecheck && npm test` |
 | `apps/desktop-native` | Rust + Slint native UI (`qalaa-ipc`, `qalaa-command`, `qalaa-guardian-pet`) | `cargo test && cargo clippy -- -D warnings` |
 | `apps/extension` | Chrome/Firefox MV3 extension | `npm run typecheck && npm test && npm run build` |
 | `apps/thunderbird` | Thunderbird MV3 add-on, plain JS, no build | `npm test` |
 | `apps/android` | Kotlin app | Gradle |
 
 ## Hard rules
-1. **No WebViews in new desktop UI.** No Electron, Tauri, CEF, WebView2 or
-   WKWebView in `apps/desktop-native`. The Electron shell in `apps/desktop` is
-   being retired: add no new views to it. Put logic in `src/engine` or `src/core`
-   so the headless daemon can serve it over `qalaa-ipc`.
+1. **No WebViews in the desktop suite.** No Electron, Tauri, CEF, WebView2 or
+   WKWebView anywhere in `apps/desktop` or `apps/desktop-native` (CI checks the
+   lockfiles). Logic goes in `src/engine` or `src/core` so the background
+   service serves it over `qalaa-ipc`.
 2. **No kernel drivers on Windows or macOS.** User-space APIs only (Controlled
    Folder Access, privacy settings, `lsof`, `GetExtendedTcpTable`). On Linux,
    fanotify and udev are allowed, through pkexec-installed helpers that fail open.

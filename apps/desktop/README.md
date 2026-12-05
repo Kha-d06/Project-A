@@ -1,9 +1,11 @@
 # Qalaa Desktop
 
-A desktop scanner for Windows, macOS and Linux, built with Electron. It checks
-files on your computer against known malware and common attack techniques,
-watches your Downloads folder, and keeps dangerous files in an encrypted
-quarantine. English and Arabic.
+The scanning engine and background service of Qalaa's desktop suite for
+Windows, macOS and Linux. It checks files against known malware and common
+attack techniques, watches your Downloads folder, keeps dangerous files in an
+encrypted quarantine, and runs the protection features. It has no window of
+its own: the native apps in `apps/desktop-native` (qalaa-command, qalaa-tray,
+qalaa-guardian-pet) talk to it over qalaa-ipc. No Electron or browser engine.
 
 ## What it checks
 
@@ -69,7 +71,7 @@ Verdicts use the same words as the website: **Known malicious**, **Suspicious**,
 - **Scheduled scans**, daily or weekly, quick (watched folders) or full (home folder). A computer that was off at the time catches up once when it starts. The schedule counts from the first run, so there is no scan straight after installation.
 - **Encrypted backup** of chosen folders into one `.sbk` file, saved on a USB drive or in a folder that OneDrive, iCloud Drive, Google Drive or Dropbox syncs. It can run on a schedule and keeps the newest N backups.
   - Every 1 MiB record is encrypted with AES-256-GCM. The key comes from your password through scrypt (N=2¹⁵), and each record's sequence number is authenticated, so records cannot be reordered, removed or swapped. A closing record detects a cut-off file. File names are encrypted too.
-  - The password is kept in the system keychain (Electron `safeStorage`), or only in memory where there is none. Without it nobody can open the backup, including Qalaa.
+  - The password is kept in the system keychain (Secret Service, Keychain, DPAPI), or only in memory where there is none. Without it nobody can open the backup, including Qalaa.
   - **Check** reads and authenticates the whole file. **Restore** writes only into a new or empty folder, rejects unsafe paths, and does not follow symbolic links when backing up.
 - **Qalaa account and remote scans.** In Settings, type the code from the website's Dashboard → Devices page to link this computer. The website then shows its protection status. If you also turn on **Allow scans from my Qalaa account** (off by default), you can start a quick scan (watched folders), a full scan (your home folder) or a scan of one offered folder from another device, quarantine what a scan found, and update the fingerprint list. The app offers folders by name only, refuses any folder it did not offer, checks a file's fingerprint again before quarantining it, and reports names, verdicts and fingerprints, never contents or full paths. Removing the device on the website signs the app out.
 
@@ -96,23 +98,20 @@ Keep your operating system's built-in protection on.
 
 ```bash
 npm install
-npm run typecheck && npm test        # engine unit tests
-npm start                            # build and run
-npm run build && xvfb-run -a node test/e2e.mjs   # end to end in Electron (Linux CI)
+npm run typecheck && npm test            # engine and service tests
+npm run build && node dist/daemon.js     # run the background service
+node dist/daemon.js --cli scan <file>    # the qalaa terminal command
 ```
 
-Point it at a server with `SENTINEL_SERVER=https://your-qalaa.example npm start`, or in Settings. Data lives in the OS app-data folder; set `SENTINEL_DESKTOP_PROFILE` to use another.
+Point it at a server in Settings (native app) or with `SENTINEL_SERVER`. Data lives in the OS app-data folder; set `QALAA_DATA_DIR` to use another.
 
-## Installers, Linux packages and updates
+## Packages and updates
 
-```bash
-npm run dist:linux   # AppImage, .deb and .rpm   (rpm needs the rpm tool)
-npm run dist:win     # Windows NSIS installer    (on Windows)
-npm run dist:mac     # macOS .dmg and .zip       (on macOS)
-```
-
-Files land in `release/`. The **Release** GitHub workflow builds all of them on
-the matching operating systems when a `v*` tag is pushed.
+`scripts/package-native.mjs` (docs/desktop-lifecycle.md): the service as a Node
+single executable plus the Rust programs, packaged as a `.deb` and a portable
+`.tar.gz` (Linux), a per-user installer (Windows) and `Qalaa.app` in a `.dmg`
+(macOS). The **Release** workflow builds them on the matching systems when a
+`v*` tag is pushed.
 
 **Linux:** the AppImage runs on any 64-bit distribution and updates itself. The
 .deb (Debian, Ubuntu, Mint) and .rpm (Fedora, openSUSE, RHEL) install a menu entry
@@ -122,12 +121,14 @@ work: ufw/firewalld firewall state, listening ports from `/proc/net/tcp`, autost
 entries and systemd user services, camera use from `/dev/video*` and microphone use
 through PipeWire/PulseAudio, Wi-Fi via NetworkManager, and updates via `apt`.
 
-**Updates** come only from your own Qalaa server
-(`<server>/downloads/desktop/latest*.yml`, published with
-`scripts/publish-downloads.sh`). They are checked every 6 hours and from
-Settings → Updates; electron-updater verifies each download's SHA-512 against
-that manifest. macOS updates need a signed build.
+**Updates** come only from your own Qalaa server (`<server>/downloads/desktop/`):
+a signed release manifest (ed25519, a key pinned in the build), then the file's
+size and SHA-512 (`src/core/native-updater.ts`). Without a pinned key nothing is
+installed automatically.
 
-## Packaging
+## Signing
 
-Installers can be built with electron-builder (`npx electron-builder --win --mac --linux`). Distributing them without security warnings needs the operator's own code-signing certificates: Windows Authenticode and Apple Developer ID with notarisation. That was not possible in this repository.
+Distributing the packages without security warnings needs the operator's own
+certificates (Windows Authenticode, Apple Developer ID with notarisation); the
+release workflow uses them when they are configured (docs/code-signing.md).
+None are configured in this repository yet.

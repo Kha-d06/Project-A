@@ -139,11 +139,12 @@ export function launcher(runtime: string, cliScript: string | null, dataDir?: st
     const env = dataDir ? `env QALAA_DATA_DIR=${quote(dataDir)} ` : "";
     return `#!/bin/sh\n# Qalaa terminal protection (installed by Qalaa)\nexec ${env}${quote(runtime)} --cli "$@"\n`;
   }
-  const env = `ELECTRON_RUN_AS_NODE=1${dataDir ? ` QALAA_DATA_DIR=${quote(dataDir)}` : ""}`;
-  const script = cliScript
-    ? `exec env ${env} ${quote(runtime)} ${quote(cliScript)} "$@"`
-    : `exec env ${env} ${quote(runtime)} -e 'require(require("path").join(require("path").dirname(process.execPath),"resources","app.asar.unpacked","dist","cli.js"))' qalaa "$@"`;
-  return `#!/bin/sh\n# Qalaa terminal protection (installed by Qalaa Desktop)\n${script}\n`;
+  // Development: Node running the built CLI script.
+  const env = dataDir ? `env QALAA_DATA_DIR=${quote(dataDir)} ` : "";
+  return `#!/bin/sh
+# Qalaa terminal protection (installed by Qalaa)
+exec ${env}${quote(runtime)} ${quote(cliScript ?? "")} "$@"
+`;
 }
 
 async function readText(path: string): Promise<string | null> {

@@ -36,17 +36,17 @@ Setup:
 3. Create an app registration and give it the **Trusted Signing Certificate Profile Signer** role on that profile only.
 4. Fill in the table above.
 
-The workflow passes these to electron-builder's `win.azureSignOptions`.
+**Not wired yet for the native packages** (`scripts/package-native.mjs` signs with a `.pfx`, option B). With only these set, the release job warns and the Windows build is unsigned.
 
 ### Option B: a certificate you hold
 
 - **Exportable certificate** (an older OV certificate, or a CA that still issues `.pfx` files): set secret `WIN_CSC_LINK` (the `.pfx`, base64-encoded: `base64 -w0 cert.pfx`), secret `WIN_CSC_KEY_PASSWORD`, and variable `WIN_PUBLISHER_NAME`.
-- **Key on a USB token or cloud HSM** (DigiCert KeyLocker, SSL.com eSigner, a YubiKey with an EV certificate): this can't go in a secret. It needs a self-hosted Windows runner with the vendor's signing tool and `win.signtoolOptions.sign` pointing at a small script. Set that up with the vendor's instructions when choosing this route.
+- **Key on a USB token or cloud HSM** (DigiCert KeyLocker, SSL.com eSigner, a YubiKey with an EV certificate): this can't go in a secret. It needs a self-hosted Windows runner with the vendor's signing tool, called from `signWindows` in `scripts/package-native.mjs`. Set that up with the vendor's instructions when choosing this route.
 
 ### What it gives
 
-- The installer and app are signed and timestamped (`http://timestamp.acs.microsoft.com` for Azure, or the CA's timestamp server).
-- `WIN_PUBLISHER_NAME` is also written into the app's update configuration, so the installed app **refuses an update signed by anyone else** (electron-updater's `verifyUpdateCodeSignature`, on by default).
+- Every program (`qalaa-daemon.exe`, `qalaa-command.exe`, `qalaa-tray.exe`, `qalaa-guardian-pet.exe`, `qalaa-scan.exe`, `qalaa-ipc-gate.exe`, `qalaa-dns.exe`) is signed and timestamped before packaging, then the installer.
+- Updates are accepted only with the pinned ed25519 release signature (docs/update-signing.md), whoever signed the installer.
 - `verify-signatures.ps1` checks:
   - status `Valid`;
   - a timestamp present;
@@ -75,15 +75,15 @@ Setup:
 The API key is preferred over an Apple ID password: it is revocable on its own and needs no two-factor prompts.
 
 What the build does:
-- **Signs** with the hardened runtime and `build/entitlements.mac.plist`. That file grants only `com.apple.security.cs.allow-jit`, which Electron's JavaScript engine needs; nothing else.
-- **Notarises** through `@electron/notarize`, using the `.p8` file written to the runner's temp folder for that job only and deleted after packaging.
-- **Staples** the ticket.
+- **Signs** every program in `Qalaa.app`, then the bundle, with the hardened runtime and `build/entitlements.mac.plist`. That file grants only `com.apple.security.cs.allow-jit`, which the background service's JavaScript engine (Node, V8) needs; nothing else.
+- **Notarises** the app's `.zip` with `xcrun notarytool`, using the `.p8` file written to the runner's temp folder for that job only and deleted right after.
+- **Staples** the ticket to the app, then builds the `.dmg` from it.
 - **Checks** with `verify-signatures.sh`: `codesign --verify --deep --strict`, the hardened-runtime flag, `spctl --assess`, and `stapler validate`.
 
 ## Native binaries and other platforms
 
-- The Rust apps (`qalaa-command`, `qalaa-guardian-pet`, `qalaa-scan`) are built in CI but not packaged by electron-builder. When they ship as installers, sign them with the same identities: `signtool` / Azure Trusted Signing on Windows, and `codesign --options runtime` plus `notarytool` on macOS. The same verification scripts apply.
-- Linux packages are not code-signed by the platform. Qalaa's update signature protects AppImage updates, and `.deb`/`.rpm` repositories would be signed with a separate GPG key when one is set up.
+- The Rust programs and the background service are all inside the packages above and signed with them.
+- Linux packages are not code-signed by the platform. Qalaa's update signature protects updates of the portable build; a `.deb` repository would be signed with a separate GPG key when one is set up.
 - **Android:** the release keystore secrets are already in the workflow. Keep the keystore's only copies offline and in the secret store, and enrol in Play App Signing if publishing on Google Play.
 
 ## Checklist before turning on `REQUIRE_SIGNED_RELEASES`

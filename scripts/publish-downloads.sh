@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copy release files (from a GitHub release or local builds) into ./downloads,
-# which Caddy serves at <site>/downloads/. The desktop app updates itself from
-# downloads/desktop/latest*.yml; the website's Download page lists what is here.
+# which Caddy serves at <site>/downloads/. The desktop app checks
+# downloads/desktop/release-manifest.json (and its .sig) for updates; the
+# website's Download page lists the packages that manifest names.
 #
 #   ./scripts/publish-downloads.sh ~/Downloads/sentinel-release
 set -euo pipefail
@@ -12,7 +13,7 @@ mkdir -p downloads/desktop downloads/android
 shopt -s nullglob
 copied=0
 # release-manifest.json(.sig): the offline signature the desktop app checks before installing (docs/update-signing.md).
-for file in "$src"/*.{AppImage,deb,rpm,exe,dmg,zip,blockmap} "$src"/latest*.yml "$src"/release-manifest.json "$src"/release-manifest.json.sig; do
+for file in "$src"/*.{deb,tar.gz,exe,dmg,zip} "$src"/release-manifest.json "$src"/release-manifest.json.sig "$src"/SHA256SUMS.txt; do
   [ -e "$file" ] || continue
   cp -f "$file" downloads/desktop/ && copied=$((copied + 1))
 done

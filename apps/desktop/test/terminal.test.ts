@@ -160,14 +160,14 @@ describe("shell setup", () => {
     const home = await mkdtemp(join(tmpdir(), "qalaa-term-"));
     await writeFile(join(home, ".bashrc"), "# mine\n");
     const paths = terminalPaths(home);
-    const { changed, setup } = await enableTerminal("/opt/Qalaa Desktop/qalaa-desktop", "/opt/Qalaa Desktop/resources/app.asar.unpacked/dist/cli.js", paths, "/bin/bash", "/home/a/.config/Qalaa Desktop");
+    const { changed, setup } = await enableTerminal("/opt/qalaa/qalaa-daemon", "--cli", paths, "/bin/bash", "/home/a/.config/Qalaa Desktop");
     expect(changed).toEqual([join(home, ".bashrc")]);
     expect(setup.shells).toEqual([
       { shell: "bash", rc: join(home, ".bashrc"), enabled: true },
       { shell: "zsh", rc: join(home, ".zshrc"), enabled: false },
     ]);
     const command = await readFile(join(home, ".local", "bin", "qalaa"), "utf8");
-    expect(command).toContain("ELECTRON_RUN_AS_NODE=1 QALAA_DATA_DIR='/home/a/.config/Qalaa Desktop' '/opt/Qalaa Desktop/qalaa-desktop'");
+    expect(command).toContain("exec env QALAA_DATA_DIR='/home/a/.config/Qalaa Desktop' '/opt/qalaa/qalaa-daemon' --cli");
     expect((await stat(join(home, ".local", "bin", "qalaa"))).mode & 0o111).toBeTruthy();
     expect(await readFile(join(home, ".local", "share", "qalaa", "init.bash"), "utf8")).toContain("bind -m");
     const off = await disableTerminal(paths);
@@ -175,9 +175,6 @@ describe("shell setup", () => {
     expect(await readFile(join(home, ".bashrc"), "utf8")).toBe("# mine\n");
   });
 
-  it("finds the bundled command at run time inside an AppImage", () => {
-    expect(launcher("/home/a/Apps/Qalaa.AppImage", null)).toContain(`'/home/a/Apps/Qalaa.AppImage' -e 'require(require("path").join(require("path").dirname(process.execPath),"resources","app.asar.unpacked","dist","cli.js"))' qalaa "$@"`);
-  });
 
   it("runs the command through the native single executable, with no Electron", async () => {
     const { SINGLE_EXECUTABLE_CLI } = await import("../src/engine/shell-init");

@@ -12,10 +12,10 @@ description: Rules for Qalaa's native desktop command centre (apps/desktop-nativ
   over a Unix domain socket (`$XDG_RUNTIME_DIR/qalaa/daemon.sock`, mode 0600)
   or a Windows named pipe restricted to the user's SID. A random token in a
   user-only file authenticates the client. Every request has an `id`; events
-  are pushed with `event` names matching the existing Electron channels.
+  are pushed by name (`home.changed`, `notify`, …).
 - `apps/desktop-native/crates/qalaa-command`: Slint UI. View models are plain
   Rust structs, testable without a window.
-- Electron and the daemon share `src/core` until parity; then Electron goes.
+- The background service is the only host of `src/core`; Electron is gone.
 
 ## Design tokens (both themes, one source: `ui/tokens.slint`)
 - Dark: base `#0B0F17`, elevated `#131A26`. Light: base `#F8FAFC`, cards `#FFFFFF`.

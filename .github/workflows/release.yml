@@ -7,9 +7,7 @@ name: Release
 # Code signing is switched on by repository secrets and variables. What each one
 # is, and how to create it, is in docs/code-signing.md. No private key is ever
 # stored in the repository (scripts/check-no-private-keys.py).
-#   Windows, Azure Trusted Signing (recommended):
-#     secrets AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
-#     variables AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE, WIN_PUBLISHER_NAME
+#   Windows, Azure Trusted Signing: not wired for the native packages yet (the job warns).
 #   Windows, certificate file (an exportable code-signing certificate):
 #     secrets WIN_CSC_LINK (base64 .pfx), WIN_CSC_KEY_PASSWORD; variable WIN_PUBLISHER_NAME
 #   macOS: secrets CSC_LINK (base64 Developer ID Application .p12), CSC_KEY_PASSWORD,
@@ -67,126 +65,130 @@ jobs:
           if-no-files-found: error
 
   desktop:
+    # The native suite (no Electron): scripts/package-native.mjs, signed when the certificates are set.
     needs: [guard]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            target: --linux AppImage deb rpm
-          - os: windows-latest
-            target: --win nsis
-          - os: macos-latest
-            target: --mac dmg zip
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: apps/desktop
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           package-manager-cache: false
           node-version: 22
-      - name: rpm and squashfs tooling
+      - name: Linux build libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
-        env:
-          NODE_ENV: production
-      - name: Build qalaa-ipc-gate (bundled; a packaged app refuses to start without it)
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+      - name: Release builds of the native programs
         working-directory: apps/desktop-native
-        shell: bash
-        run: |
-          cargo build --release --locked -p qalaa-ipc-gate
-          mkdir -p ../desktop/native-bin
-          exe=""; [ "$RUNNER_OS" = "Windows" ] && exe=".exe"
-          cp "target/release/qalaa-ipc-gate$exe" ../desktop/native-bin/
-      - name: Package
-        shell: bash
+        run: cargo build --release --locked -p qalaa-command -p qalaa-tray -p qalaa-guardian-pet -p qalaa-scan -p qalaa-ipc-gate -p qalaa-dns
+      - name: Tests and the background service
+        working-directory: apps/desktop
+        run: npm ci && npm test && npm run build
+      - name: Signing certificates (only for this job, in the runner's temp folder)
         env:
-          # macOS signing and notarisation
-          CSC_LINK: ${{ runner.os == 'macOS' && secrets.CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.CSC_KEY_PASSWORD || '' }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+        run: |
+          umask 077
+          if [ "$RUNNER_OS" = Windows ]; then
+            if [ -n "$AZURE_SIGNING_ACCOUNT" ] && [ -z "$WIN_CSC_LINK" ]; then
+              echo "::warning::Azure Trusted Signing isn't wired for the native packages yet; the Windows build is unsigned."
+            fi
+            if [ -n "$WIN_CSC_LINK" ]; then
+              printf '%s' "$WIN_CSC_LINK" | base64 -d > "$RUNNER_TEMP/release.pfx"
+              echo "QALAA_WIN_PFX=$RUNNER_TEMP/release.pfx" >> "$GITHUB_ENV"
+            fi
+          fi
+          if [ "$RUNNER_OS" = macOS ] && [ -n "$CSC_LINK" ]; then
+            keychain="$RUNNER_TEMP/release.keychain-db"
+            pass="$(openssl rand -hex 16)"
+            security create-keychain -p "$pass" "$keychain"
+            security set-keychain-settings -lut 3600 "$keychain"
+            security unlock-keychain -p "$pass" "$keychain"
+            printf '%s' "$CSC_LINK" | base64 -d > "$RUNNER_TEMP/release.p12"
+            security import "$RUNNER_TEMP/release.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+            rm -f "$RUNNER_TEMP/release.p12"
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" > /dev/null
+            security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+            identity="$(security find-identity -v -p codesigning "$keychain" | grep -o '"Developer ID Application[^"]*"' | head -n 1 | tr -d '"')"
+            echo "QALAA_MAC_IDENTITY=$identity" >> "$GITHUB_ENV"
+          fi
+      - name: Stage
+        working-directory: apps/desktop
+        env:
+          QALAA_WIN_PFX_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: node scripts/package-native.mjs stage
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: |
+          # Reproducible archive times (docs/reproducible-builds.md).
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          node scripts/package-native.mjs deb && node scripts/package-native.mjs tar
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        env:
+          QALAA_WIN_PFX_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          [ -x "/c/Program Files (x86)/NSIS/makensis.exe" ] || choco install nsis -y --no-progress
+          node scripts/package-native.mjs nsis --makensis "C:\\Program Files (x86)\\NSIS\\makensis.exe"
+      - name: macOS app, notarisation and disk image
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop
+        env:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          # Windows: Azure Trusted Signing, or a certificate file
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          WIN_PUBLISHER_NAME: ${{ vars.WIN_PUBLISHER_NAME }}
         run: |
-          extra=()
-          case "$RUNNER_OS" in
-            macOS)
-              if [ -n "$APPLE_API_KEY_P8" ]; then
-                # The notarisation key exists only for this job, in the runner's temp folder.
-                umask 077
-                printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
-                export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
-              fi
-              [ -z "$CSC_LINK" ] && export CSC_IDENTITY_AUTO_DISCOVERY=false
-              ;;
-            Windows)
-              if [ -n "$AZURE_SIGNING_ACCOUNT" ]; then
-                extra+=("-c.win.azureSignOptions.endpoint=$AZURE_SIGNING_ENDPOINT"
-                        "-c.win.azureSignOptions.codeSigningAccountName=$AZURE_SIGNING_ACCOUNT"
-                        "-c.win.azureSignOptions.certificateProfileName=$AZURE_SIGNING_PROFILE"
-                        "-c.win.azureSignOptions.publisherName=$WIN_PUBLISHER_NAME")
-              elif [ -n "$WIN_CSC_LINK" ]; then
-                # The publisher name also makes the installed app check that updates carry the same signature.
-                extra+=("-c.win.signtoolOptions.publisherName=$WIN_PUBLISHER_NAME")
-              else
-                export CSC_IDENTITY_AUTO_DISCOVERY=false
-              fi
-              ;;
-            *)
-              export CSC_IDENTITY_AUTO_DISCOVERY=false
-              # Reproducible .deb and AppImage (docs/reproducible-builds.md): the commit time,
-              # and mksquashfs with fixed timestamps in place of electron-builder's 4.3.
-              export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-              node scripts/appimage-toolset-source.cjs "$RUNNER_TEMP/appimage-toolset-path"
-              APPIMAGE_TOOLS_PATH="$(bash scripts/appimage-toolset.sh "$(cat "$RUNNER_TEMP/appimage-toolset-path")" "$RUNNER_TEMP/appimage-tools")"
-              export APPIMAGE_TOOLS_PATH
-              ;;
-          esac
-          npx electron-builder ${{ matrix.target }} --publish never "${extra[@]}"
-          rm -f "$RUNNER_TEMP/AuthKey.p8"
+          node scripts/package-native.mjs app
+          if [ -n "${QALAA_MAC_IDENTITY:-}" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+            umask 077
+            printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+            xcrun notarytool submit release-native/Qalaa-*-mac-*.zip --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+            rm -f "$RUNNER_TEMP/AuthKey.p8"
+            xcrun stapler staple release-native/app/Qalaa.app
+            # The updater's zip carries the stapled app.
+            rm -f release-native/Qalaa-*-mac-*.zip
+            ditto -c -k --keepParent release-native/app/Qalaa.app "release-native/Qalaa-$(node -p 'require("./package.json").version')-mac-$(uname -m | sed 's/arm64/aarch64/').zip"
+          fi
+          node scripts/package-native.mjs dmg
       - name: Check signatures (macOS)
         if: runner.os == 'macOS'
-        shell: bash
         env:
           SIGNED: ${{ secrets.CSC_LINK != '' }}
           REQUIRED: ${{ vars.REQUIRE_SIGNED_RELEASES == 'true' && startsWith(github.ref, 'refs/tags/v') }}
-        run: ../../scripts/verify-signatures.sh macos release
+        run: scripts/verify-signatures.sh macos apps/desktop/release-native/app
+        working-directory: .
       - name: Check signatures (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          SIGNED: ${{ vars.AZURE_SIGNING_ACCOUNT != '' || secrets.WIN_CSC_LINK != '' }}
+          SIGNED: ${{ secrets.WIN_CSC_LINK != '' }}
           REQUIRED: ${{ vars.REQUIRE_SIGNED_RELEASES == 'true' && startsWith(github.ref, 'refs/tags/v') }}
           WIN_PUBLISHER_NAME: ${{ vars.WIN_PUBLISHER_NAME }}
-        run: ../../scripts/verify-signatures.ps1 -Dir release
+        run: scripts/verify-signatures.ps1 -Dir apps/desktop/release-native
+        working-directory: .
+      - name: Remove the certificates
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.pfx" "$RUNNER_TEMP/AuthKey.p8"; [ "$RUNNER_OS" != macOS ] || security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ runner.os }}
           path: |
-            apps/desktop/release/*.AppImage
-            apps/desktop/release/*.deb
-            apps/desktop/release/*.rpm
-            apps/desktop/release/*.exe
-            apps/desktop/release/*.dmg
-            apps/desktop/release/*.zip
-            apps/desktop/release/*.blockmap
-            apps/desktop/release/latest*.yml
+            apps/desktop/release-native/*.deb
+            apps/desktop/release-native/*.tar.gz
+            apps/desktop/release-native/*.exe
+            apps/desktop/release-native/*.dmg
+            apps/desktop/release-native/*.zip
           if-no-files-found: error
 
   android:
@@ -227,9 +229,42 @@ jobs:
           path: apps/android/Qalaa-*.apk
           if-no-files-found: error
 
+  extensions:
+    # The browser extension (Chrome and Firefox) and the Thunderbird add-on, as release files.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+          node-version: 22
+      - name: Browser extension
+        working-directory: apps/extension
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          version="$(node -p 'require("./package.json").version')"
+          npm ci && npm test && npm run build && npm run build:firefox
+          mkdir -p ../../ext-out
+          # Sorted entries, no extra attributes, the commit's time: the same source gives the same file.
+          for browser in chrome firefox; do
+            ext="zip"; [ "$browser" = firefox ] && ext="xpi"
+            (cd "dist/$browser" && find . -type f -exec touch -d "@$SOURCE_DATE_EPOCH" {} + && find . -type f | sort | zip -X -D -q "../../../../ext-out/qalaa-extension-$version-$browser.$ext" -@)
+          done
+      - name: Thunderbird add-on
+        working-directory: apps/thunderbird
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          npm ci && npm test && npm run pack
+          cp dist/*.xpi ../../ext-out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extensions
+          path: ext-out/*
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, android, sbom]
+    needs: [desktop, android, extensions, sbom]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -241,6 +276,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la files
-          (cd files && sha256sum * > SHA256SUMS.txt)
+          # Checksums of the final files exactly as they will be published, then checked again
+          # independently before anything is uploaded.
+          (cd files && sha256sum -- * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+          (cd files && sha256sum --strict -c SHA256SUMS.txt)
+          test "$(($(ls files | wc -l) - 1))" -eq "$(wc -l < files/SHA256SUMS.txt)"
           gh release create "$GITHUB_REF_NAME" files/* \
             --repo "$GITHUB_REPOSITORY" --title "Qalaa $GITHUB_REF_NAME" --generate-notes

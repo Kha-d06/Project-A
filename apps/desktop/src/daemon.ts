@@ -1,10 +1,8 @@
 /**
- * Qalaa's headless background service: the scanning engine with no Electron and
- * no browser engine, serving the native interface over qalaa-ipc.
- *
- * During the move to the native app, the Electron shell serves the same methods
- * itself (src/core/handlers.ts); the daemon refuses to start while it runs, so
- * only one process ever writes the data folder.
+ * Qalaa's headless background service: the scanning engine and protection,
+ * with no browser engine, serving the native apps (qalaa-command, qalaa-tray,
+ * qalaa-guardian-pet) over qalaa-ipc. One per user (core/instance-lock.ts).
+ * Packaged as a Node single executable (scripts/package-native.mjs).
  *
  *   node dist/daemon.js            # or the packaged single executable
  *   QALAA_DATA_DIR=… QALAA_IPC_ENDPOINT=… node dist/daemon.js   # tests
@@ -12,7 +10,7 @@
 import { mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { startBackgroundLog } from "./core/daemon-log";
 import { homedir, hostname } from "node:os";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { existsSync } from "node:fs";
 
 import { type CoreHost, type Emit, createHandlers } from "./core/handlers";
@@ -61,7 +59,7 @@ import { findNativeScanner } from "./engine/native-scan";
 import { SafeDnsService } from "./core/safe-dns-service";
 import { SafePayService } from "./core/safepay-service";
 import type { HomeInput } from "./core/home";
-import { dataDirFor, findIpcGate, ipcPaths, isPackagedRuntime } from "./core/paths";
+import { dataDirFor, findIpcGate, ipcPaths } from "./core/paths";
 import { startIpcServer } from "./core/server";
 import { findClam } from "./engine/clamav";
 import { systemClipboard } from "./engine/clipboard";
@@ -139,7 +137,7 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
   const behaviour = new BehaviourService({
     platform: process.platform,
     emit,
-    helper: (install) => runElevated(install ? installHelperCommand(join(__dirname, "procwatchd.py").replace(`app.asar${sep}`, `app.asar.unpacked${sep}`), procSocket) : uninstallHelperCommand()),
+    helper: (install) => runElevated(install ? installHelperCommand(join(__dirname, "procwatchd.py"), procSocket) : uninstallHelperCommand()),
   });
   if (process.platform === "linux") {
     // Every program start from the root helper, when it's installed; /proc polling otherwise.
@@ -177,7 +175,8 @@ export async function createDaemonHost(dataDir: string, emit: Emit = () => {}): 
     emit,
   });
   await scans.load();
-  const unpacked = (file: string) => join(__dirname, file).replace(`app.asar${sep}`, `app.asar.unpacked${sep}`);
+  // Helper files ship next to the service (in a single executable, __dirname is its folder).
+  const unpacked = (file: string) => join(__dirname, file);
   const decoyFile = join(dataDir, "decoys.json");
   const onAccessSocket = join(dataDir, "onaccess.sock");
   const burst = new RansomwareBurst();
@@ -607,7 +606,7 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env) {
   // Packaged installs ship qalaa-ipc-gate and must use it; a development run without it
   // listens with Node, where requests that lower protection are refused.
   const gate = await findIpcGate(env);
-  const requireGate = env.QALAA_REQUIRE_IPC_GATE === "1" || isPackagedRuntime() || isSingleExecutable();
+  const requireGate = env.QALAA_REQUIRE_IPC_GATE === "1" || isSingleExecutable();
   if (!gate && requireGate) {
     await lock.release();
     throw new ConfigError("The background service's secure listener (qalaa-ipc-gate) is missing, so it won't accept connections. Reinstall Qalaa.");

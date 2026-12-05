@@ -51,28 +51,20 @@ if [ "$what" = rust ] || [ "$what" = all ]; then
   rm -rf "$out/.target"
 fi
 
-# The .deb and AppImage installers, with the gate bundled as in a release.
-# electron-builder takes the archive timestamps from SOURCE_DATE_EPOCH, and
-# scripts/after-pack.cjs fixes file modes and times. For the AppImage,
-# scripts/appimage-toolset.sh swaps electron-builder's mksquashfs 4.3 for the
-# system's squashfs-tools (4.4 or later) with fixed times. Not covered
-# (docs/reproducible-builds.md): .rpm, and the Windows and macOS installers.
+# The native Linux packages (.deb and the portable .tar.gz) from
+# apps/desktop/scripts/package-native.mjs: the Rust programs with remapped
+# paths and no build ID, the background service as a Node single executable,
+# and archives with the commit's time (SOURCE_DATE_EPOCH). Not covered
+# (docs/reproducible-builds.md): the Windows and macOS packages.
 if [ "$what" = linux-packages ]; then
   export CARGO_INCREMENTAL=0
   export RUSTFLAGS="--remap-path-prefix=$src=/qalaa --remap-path-prefix=$out=/out --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo -C link-arg=-Wl,--build-id=none"
-  step "build qalaa-ipc-gate" bash -c "cd '$src/apps/desktop-native' && cargo build --release --locked -p qalaa-ipc-gate --target-dir '$out/.target'"
-  mkdir -p "$src/apps/desktop/native-bin" && cp "$out/.target/release/qalaa-ipc-gate" "$src/apps/desktop/native-bin/"
-  rm -rf "$out/.target"
-  unset ELECTRON_SKIP_BINARY_DOWNLOAD
+  step "native programs" bash -c "cd '$src/apps/desktop-native' && cargo build --release --locked -p qalaa-command -p qalaa-tray -p qalaa-guardian-pet -p qalaa-scan -p qalaa-ipc-gate -p qalaa-dns --target-dir '$out/.target'"
   step "npm ci and build" bash -c "cd '$src/apps/desktop' && npm ci --no-audit --no-fund && NODE_ENV=production npm run build"
-  step "fetch the AppImage toolset" bash -c "cd '$src/apps/desktop' && node scripts/appimage-toolset-source.cjs '$out/.toolset-path'"
-  toolset_src="$(cat "$out/.toolset-path")" && rm -f "$out/.toolset-path"
-  APPIMAGE_TOOLS_PATH="$(bash "$src/apps/desktop/scripts/appimage-toolset.sh" "$toolset_src" "$out/.appimage-tools")"
-  export APPIMAGE_TOOLS_PATH
-  step "electron-builder" bash -c "cd '$src/apps/desktop' && npx electron-builder --linux deb AppImage --publish never -c.directories.output='$out/.pkg'"
+  step "stage" bash -c "cd '$src/apps/desktop' && node scripts/package-native.mjs stage --cargo '$out/.target/release' --out '$out/.pkg'"
+  step "deb and tar" bash -c "cd '$src/apps/desktop' && node scripts/package-native.mjs deb --out '$out/.pkg' && node scripts/package-native.mjs tar --out '$out/.pkg'"
   mkdir -p "$out/linux-packages"
-  cp "$out"/.pkg/*.deb "$out"/.pkg/*.AppImage "$out/linux-packages/"
-  rm -rf "$out/.appimage-tools"
-  rm -rf "$out/.pkg"
+  cp "$out"/.pkg/*.deb "$out"/.pkg/*.tar.gz "$out/linux-packages/"
+  rm -rf "$out/.pkg" "$out/.target"
 fi
 echo "Built $what from $src into $out (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH)"

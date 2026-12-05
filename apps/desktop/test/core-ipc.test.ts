@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { type Socket, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createHandlers, toggleChanges } from "../src/core/handlers";
 import { type HomeInput, buildHome } from "../src/core/home";
@@ -299,8 +299,16 @@ describe.skipIf(process.platform !== "linux")("the background service's monitor 
 });
 
 describe.skipIf(process.platform !== "linux")("the background service's tools", () => {
-  it("previews shredding for any client, but shreds only for a verified caller", { timeout: 30_000 }, async () => {
+  // A heavy test (a real service, real files, the junk finder): 60 s under a fully parallel run.
+  it("previews shredding for any client, but shreds only for a verified caller", { timeout: 60_000 }, async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "qalaa-daemon-tools-"));
+    // The junk finder walks the home folder's caches: give it an empty home, so the test
+    // doesn't depend on (and time out on) whatever the machine running it has cached.
+    const realHome = process.env.HOME;
+    process.env.HOME = await mkdtemp(join(tmpdir(), "qalaa-home-"));
+    onTestFinished(() => {
+      process.env.HOME = realHome;
+    });
     await writeFile(join(dataDir, "settings.json"), JSON.stringify({ language: "en" }));
     const victim = join(dataDir, "..", `${dataDir.split("/").pop()}-victim.txt`);
     await writeFile(victim, "keep me");

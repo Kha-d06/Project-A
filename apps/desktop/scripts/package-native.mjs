@@ -5,19 +5,26 @@
  *   node scripts/package-native.mjs deb      (Linux, after stage)
  *   node scripts/package-native.mjs tar      (Linux portable, after stage)
  *   node scripts/package-native.mjs nsis     (Windows per-user installer, after stage; needs makensis)
- *   node scripts/package-native.mjs app      (macOS Qalaa.app and .dmg, after stage)
+ *   node scripts/package-native.mjs app      (macOS Qalaa.app and its .zip, after stage)
+ *   node scripts/package-native.mjs dmg      (macOS .dmg, after app and, at release, notarisation)
  *
  * "stage" makes <out>/stage/qalaa: the background service as a Node single
  * executable (qalaa-daemon), the Rust programs from the cargo target folder
  * (qalaa-command, qalaa-tray, qalaa-guardian-pet, qalaa-scan, qalaa-ipc-gate,
  * qalaa-dns), the Linux helper scripts, and files.json with each file's
  * SHA-256. The packages are made only from that folder. Run `npm run build`
- * first. Signing (Authenticode, Developer ID) is a separate, optional step in
- * the release workflow; nothing here holds or needs a key.
+ * first.
+ *
+ * Signing, only when the release workflow provides a certificate (nothing here
+ * holds a key; secrets come in through the environment and are never printed):
+ *   QALAA_WIN_PFX, QALAA_WIN_PFX_PASSWORD   Authenticode: every .exe at stage, then the installer
+ *   QALAA_MAC_IDENTITY                      Developer ID: every program at stage, then the app,
+ *                                           with the hardened runtime and build/entitlements.mac.plist
+ * Without them: ad-hoc signatures on macOS (needed to run), none on Windows.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,6 +43,24 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const arch = process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
 const debArch = process.arch === "x64" ? "amd64" : process.arch === "arm64" ? "arm64" : process.arch;
 export const RUST_PROGRAMS = ["qalaa-command", "qalaa-tray", "qalaa-guardian-pet", "qalaa-scan", "qalaa-ipc-gate", "qalaa-dns"];
+
+const WIN_PFX = process.env.QALAA_WIN_PFX;
+const MAC_IDENTITY = process.env.QALAA_MAC_IDENTITY;
+
+/** Authenticode-signs a Windows file with the release certificate, when there is one. */
+function signWindows(file) {
+  if (!WIN_PFX) return;
+  run(option("signtool", "signtool"), ["sign", "/f", WIN_PFX, "/p", process.env.QALAA_WIN_PFX_PASSWORD ?? "", "/fd", "sha256", "/tr", "http://timestamp.digicert.com", "/td", "sha256", file], { stdio: ["ignore", "inherit", "inherit"] });
+}
+
+/** Signs a macOS program or bundle: Developer ID with the hardened runtime, or ad hoc. */
+function signMac(file) {
+  if (MAC_IDENTITY) {
+    run("codesign", ["--force", "--options", "runtime", "--timestamp", "--entitlements", join(root, "build", "entitlements.mac.plist"), "--sign", MAC_IDENTITY, file]);
+  } else {
+    run("codesign", ["--force", "--sign", "-", file]);
+  }
+}
 
 function run(cmd, cmdArgs, options = {}) {
   execFileSync(cmd, cmdArgs, { stdio: "inherit", ...options });
@@ -69,8 +94,6 @@ function stageAll() {
     "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2",
     ...(process.platform === "darwin" ? ["--macho-segment-name", "NODE_SEA"] : []),
   ]);
-  // macOS won't run a modified binary without a signature: ad-hoc here, Developer ID at release.
-  if (process.platform === "darwin") run("codesign", ["--sign", "-", "--force", daemon]);
 
   for (const name of RUST_PROGRAMS) {
     const from = join(cargo, `${name}${exe}`);
@@ -79,6 +102,11 @@ function stageAll() {
     chmodSync(join(stage, `${name}${exe}`), 0o755);
   }
   for (const helper of ["onaccessd.py", "procwatchd.py"]) copyFileSync(join(root, "dist", helper), join(stage, helper));
+  // Signed before hashing, so files.json lists the signed programs.
+  for (const name of ["qalaa-daemon", ...RUST_PROGRAMS]) {
+    if (process.platform === "win32") signWindows(join(stage, `${name}.exe`));
+    if (process.platform === "darwin") signMac(join(stage, name));
+  }
   copyFileSync(join(root, "build", "icon.png"), join(stage, "qalaa.png"));
 
   const files = Object.fromEntries(
@@ -161,6 +189,20 @@ function deb() {
   script("postinst", "command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications || true\ncommand -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q /usr/share/icons/hicolor || true");
   // Per-user entries left behind don't start once the program is gone (ConditionPathExists, TryExec).
   script("postrm", "command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications || true");
+  // Every file and folder gets the commit's time, so two builds of one commit match.
+  const epoch = process.env.SOURCE_DATE_EPOCH;
+  if (epoch) {
+    const when = new Date(Number(epoch) * 1000);
+    const touch = (path) => {
+      for (const entry of readdirSync(path, { withFileTypes: true })) {
+        const full = join(path, entry.name);
+        if (entry.isDirectory()) touch(full);
+        if (!entry.isSymbolicLink()) utimesSync(full, when, when);
+      }
+      utimesSync(path, when, when);
+    };
+    touch(tree);
+  }
   const file = join(out, `qalaa_${VERSION}_${debArch}.deb`);
   run("dpkg-deb", ["--root-owner-group", "-Zxz", "--build", tree, file]);
   console.log(file);
@@ -184,7 +226,12 @@ function tar() {
       "",
     ].join("\n"),
   );
-  run("tar", ["--owner=0", "--group=0", "--numeric-owner", "-czf", file, "-C", join(out, "stage"), "qalaa"]);
+  // Reproducible: sorted entries, fixed owner, the commit's time (SOURCE_DATE_EPOCH), no gzip timestamp.
+  const epoch = process.env.SOURCE_DATE_EPOCH;
+  const plain = file.replace(/\.gz$/, "");
+  rmSync(plain, { force: true });
+  run("tar", ["--sort=name", "--owner=0", "--group=0", "--numeric-owner", ...(epoch ? [`--mtime=@${epoch}`] : []), "-cf", plain, "-C", join(out, "stage"), "qalaa"]);
+  run("gzip", ["-n", "-9", "-f", plain]);
   console.log(file);
 }
 
@@ -195,6 +242,7 @@ function nsis() {
   const file = join(out, `Qalaa-Setup-${VERSION}-x64.exe`);
   const makensis = option("makensis", "makensis");
   run(makensis, ["/V2", `/DVERSION=${VERSION}`, `/DSTAGE=${stage}`, `/DOUTFILE=${file}`, script]);
+  signWindows(file);
   console.log(file);
 }
 
@@ -222,15 +270,29 @@ function app() {
   }
   run("iconutil", ["-c", "icns", iconset, "-o", join(resources, "qalaa.icns")]);
   rmSync(iconset, { recursive: true, force: true });
-  // Ad-hoc signature for a local build; the release workflow re-signs with Developer ID.
-  run("codesign", ["--sign", "-", "--force", "--deep", bundle]);
+  // The bundle's own signature, over the already-signed programs inside.
+  signMac(bundle);
+  // The zip the updater downloads (and notarisation takes); made with ditto to keep the signature.
+  const zip = join(out, `Qalaa-${VERSION}-mac-${arch}.zip`);
+  rmSync(zip, { force: true });
+  run("ditto", ["-c", "-k", "--keepParent", bundle, zip]);
+  console.log(zip);
+}
+
+/** macOS: the .dmg, from the app as it is now (after notarisation and stapling, at release). */
+function dmg() {
+  needStage();
+  const bundle = join(out, "app", "Qalaa.app");
+  if (!existsSync(bundle)) throw new Error("Run the app step first.");
   const dmgRoot = join(out, "app", "dmg");
+  rmSync(dmgRoot, { recursive: true, force: true });
   mkdirSync(dmgRoot, { recursive: true });
   run("cp", ["-R", bundle, dmgRoot]);
   symlinkSync("/Applications", join(dmgRoot, "Applications"));
   const file = join(out, `Qalaa-${VERSION}-mac-${arch}.dmg`);
   rmSync(file, { force: true });
   run("hdiutil", ["create", "-volname", "Qalaa", "-srcfolder", dmgRoot, "-format", "UDZO", "-ov", file]);
+  if (MAC_IDENTITY) run("codesign", ["--force", "--timestamp", "--sign", MAC_IDENTITY, file]);
   console.log(file);
 }
 
@@ -278,10 +340,10 @@ export function infoPlist(version = VERSION) {
 }
 
 if (fileURLToPath(import.meta.url) === resolve(process.argv[1] ?? "")) {
-  const steps = { stage: stageAll, deb, tar, nsis, app };
+  const steps = { stage: stageAll, deb, tar, nsis, app, dmg };
   const step = steps[command];
   if (!step) {
-    console.error("Use: stage | deb | tar | nsis | app");
+    console.error("Use: stage | deb | tar | nsis | app | dmg");
     process.exit(2);
   }
   step();

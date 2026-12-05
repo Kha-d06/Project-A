@@ -1,5 +1,5 @@
 /**
- * The qalaa-ipc server. Shared by the headless daemon and the Electron shell.
+ * The qalaa-ipc server of the background service.
  * Clients must say `hello` with the token first; requests are answered in
  * order per connection; events go to every authenticated client.
  *

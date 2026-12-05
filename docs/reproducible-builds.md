@@ -29,7 +29,7 @@ python3 a/scripts/reproducibility/compare.py out-a out-b
 | `qalaa-dns` (Linux x86-64 release) | Byte-for-byte when built from different paths | Locally: identical SHA-256 |
 | `qalaa-scan` (Linux x86-64 release) | Byte-for-byte when built from different paths | Locally, with `build-all.sh`: identical SHA-256; CI job `native` |
 | `qalaa-ipc-gate` (Linux x86-64 release) | Byte-for-byte when built from different paths | Inside the .deb below (identical across two clones); CI job `native` |
-| **Linux .deb and portable .tar.gz** (native suite, `build-all.sh … linux-packages`) | Not yet verified | The Electron packages checked before (2026-12-01, byte-for-byte) no longer exist. The native ones (single-executable service, all Rust programs, `SOURCE_DATE_EPOCH`) are compared by CI job `linux-packages`; no result recorded here yet. |
+| **Linux .deb and portable .tar.gz** (native suite, `build-all.sh … linux-packages`) | Byte-for-byte expected after the fix below; CI pending | First CI run (2026-12-05, commit `2d9e14a`) found the two builds different. Locally, two clones at different paths: all six Rust programs identical; the single-executable service differed in one byte, the build folder's path, which Node's SEA blob records for its main script. The blob is now made from a fixed relative name (`daemon.js`); locally the service binary and `files.json` are then identical from both clones. Confirmed in CI once `linux-packages` passes on the fix. |
 | Windows installer, macOS .dmg | Not checked | — |
 | Android APK | Not checked | — |
 | Server container images | Not checked: base images are tags, not digests | — |

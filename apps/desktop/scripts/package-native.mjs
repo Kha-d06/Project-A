@@ -78,8 +78,11 @@ function stageAll() {
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
   const config = join(work, "sea-config.json");
-  writeFileSync(config, JSON.stringify({ main: join(root, "dist", "daemon.js"), output: join(work, "sea-prep.blob"), disableExperimentalSEAWarning: true, useCodeCache: false }));
-  run(process.execPath, ["--experimental-sea-config", config]);
+  // The blob records the main script's path as given: a fixed relative name, run from the work
+  // folder, keeps the build folder out of the executable (two checkouts give the same bytes).
+  copyFileSync(join(root, "dist", "daemon.js"), join(work, "daemon.js"));
+  writeFileSync(config, JSON.stringify({ main: "daemon.js", output: "sea-prep.blob", disableExperimentalSEAWarning: true, useCodeCache: false }));
+  run(process.execPath, ["--experimental-sea-config", "sea-config.json"], { cwd: work });
   const daemon = join(stage, `qalaa-daemon${exe}`);
   copyFileSync(process.execPath, daemon);
   chmodSync(daemon, 0o755);

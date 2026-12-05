@@ -65,3 +65,5 @@ if (Test-Path (Join-Path $dir "qalaa-daemon.exe")) { Fail "program files removed
 if (-not (Test-Path $data)) { Fail "the person's data stays" }
 Ok "uninstalled: task, registry entries and program files gone, processes stopped, data kept"
 Write-Output "All Windows package checks passed."
+# The last check deliberately ran a failing schtasks query; its exit code is not the result.
+exit 0

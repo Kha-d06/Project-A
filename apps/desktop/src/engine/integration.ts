@@ -69,7 +69,9 @@ export function trayAutostartEntry(tray: string): string {
 /** The registry command that opens qalaa:// links: the link is passed quoted as one argument. */
 export function windowsUrlCommand(tray: string): string {
   checkCommand({ program: tray, args: [] });
-  return `${windowsArg(tray)} --open-url "%1"`;
+  // Always quoted (Windows paths can't contain a quote), as Windows recommends for protocol handlers.
+  if (tray.includes('"')) throw new Error("The tray's location can't be used for qalaa:// links.");
+  return `"${tray}" --open-url "%1"`;
 }
 
 /** reg.exe argument lists that register the scheme and the tray at login. */

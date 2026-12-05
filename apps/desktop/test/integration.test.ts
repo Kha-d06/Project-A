@@ -58,6 +58,8 @@ describe("what is written", () => {
       "--open-url",
       "qalaa://safepay?url=https%3A%2F%2Fa.example%2F",
     ]);
+    // Quoted even without spaces.
+    expect(windowsUrlCommand("C:\\Q\\qalaa-tray.exe")).toBe('"C:\\Q\\qalaa-tray.exe" --open-url "%1"');
     const reg = windowsRegistration(win, "HKCU\\Run");
     expect(reg[1]).toEqual(["add", "HKCU\\Software\\Classes\\qalaa", "/v", "URL Protocol", "/d", "", "/f"]);
     expect(reg[3]).toEqual(["add", "HKCU\\Run", "/v", "QalaaTray", "/t", "REG_SZ", "/d", `"${win}"`, "/f"]);

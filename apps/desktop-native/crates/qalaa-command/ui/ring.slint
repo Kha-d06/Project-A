@@ -56,14 +56,28 @@ export component PostureRing inherits Rectangle {
         ArcTo { x: 66; y: 122; radius-x: 56; radius-y: 56; sweep: true; }
         ArcTo { x: 66; y: 10; radius-x: 56; radius-y: 56; sweep: true; }
     }
-    Text {
-        text: score;
-        font-size: 34px;
-        font-weight: 600;
-        color: Theme.ink;
-        font-family: Theme.font;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    // The number, with its scale beside it so the value reads without colour.
+    VerticalLayout {
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: score;
+            font-size: 34px;
+            font-weight: 600;
+            color: Theme.ink;
+            font-family: Theme.font;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            // A left-to-right mark keeps "/100" reading in order in Arabic.
+            text: "\u{200E}/100";
+            font-size: 12px;
+            color: Theme.muted;
+            font-family: Theme.font;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
     }
 }

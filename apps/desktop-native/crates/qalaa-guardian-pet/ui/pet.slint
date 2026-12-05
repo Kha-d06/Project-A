@@ -1,24 +1,29 @@
 // Qalaa Guardian: a small original mascot that floats above other windows.
 // Everything here is drawn with vector shapes; no bitmaps, no browser engine.
-import { Button } from "std-widgets.slint";
+// Moods are calm (idle, patrol, sleep, happy), guarded (scan, defend) and alert.
+// Colour is never the only signal: each mood also has its own shape or badge.
+import { Button, Palette } from "std-widgets.slint";
 
 export global Look {
-    in property <bool> dark: false;
+    // Follows the system colour scheme, like the rest of the app.
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
     out property <color> card: dark ? #131A26 : #FFFFFF;
     out property <color> line: dark ? #243044 : #E2E8F0;
     out property <color> ink: dark ? #E6EAF2 : #0F172A;
     out property <color> muted: dark ? #94A3B8 : #475569;
+    out property <color> face: #0F172A;
+
     public pure function mood-color(mood: string) -> color {
         if mood == "alert" { return #EF4444; }
-        if mood == "defend" { return #3B82F6; }
-        if mood == "scan" { return #3B82F6; }
+        if mood == "defend" || mood == "scan" { return #3B82F6; }
         if mood == "happy" { return #10B981; }
         if mood == "sleep" { return #94A3B8; }
-        return #10B981;
+        // Idle and patrol are neutral: they do not claim anything has been confirmed.
+        return #64748B;
     }
 }
 
-// Eyes that show the mood: open, closed (sleep), smiling (happy), wide (alert).
+// Eyes that show the mood: open, closed line (sleep), smile line (happy), wide (alert).
 component Eyes inherits Rectangle {
     in property <string> mood;
     in property <length> spacing: 22px;
@@ -29,40 +34,54 @@ component Eyes inherits Rectangle {
         width: mood == "alert" ? size * 1.3 : size;
         height: mood == "sleep" || mood == "happy" ? 3px : (mood == "alert" ? size * 1.3 : size);
         border-radius: self.height / 2;
-        background: mood == "scan" ? #3B82F6 : #0F172A;
-        animate width, height { duration: 160ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        background: mood == "scan" ? #3B82F6 : Look.face;
+        animate width, height, background { duration: 160ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
     }
 }
 
+// The default skin: a rounded guard with a crest, a visor and two small feet.
 component MiniSentinel inherits Rectangle {
     in property <string> mood;
-    // A small fort tower: crenellated top, body, gate.
-    for i in 3: Rectangle {
-        x: parent.width * 0.2 + i * parent.width * 0.24;
-        y: parent.height * 0.12;
-        width: parent.width * 0.14;
-        height: parent.height * 0.14;
-        background: #E2D4B8;
-        border-radius: 2px;
-    }
+
+    // Crest: a soft dome on top, not a row of blocks.
     Rectangle {
-        x: parent.width * 0.2;
-        y: parent.height * 0.24;
-        width: parent.width * 0.6;
+        x: parent.width * 0.42;
+        y: parent.height * 0.08;
+        width: parent.width * 0.16;
+        height: parent.width * 0.16;
+        border-radius: self.width / 2;
+        background: #D6B98A;
+    }
+    // Body: a rounded, slightly tall dome.
+    Rectangle {
+        x: parent.width * 0.16;
+        y: parent.height * 0.2;
+        width: parent.width * 0.68;
         height: parent.height * 0.62;
+        border-radius: self.width * 0.46;
         background: #E9DEC6;
-        border-radius: 6px;
         border-width: 2px;
         border-color: Look.mood-color(mood);
-        Eyes { y: parent.height * 0.18; height: parent.height * 0.3; mood: mood; spacing: 20px; size: 10px; }
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: parent.height - self.height;
-            width: parent.width * 0.3;
-            height: parent.height * 0.3;
-            background: #8A6A3D;
-            border-radius: self.width / 2;
+        animate border-color { duration: 240ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        Eyes { y: parent.height * 0.26; height: parent.height * 0.22; mood: mood; spacing: parent.width * 0.42; size: 9px; }
+        // The identity mark on the chest: a small shield, original to Qalaa.
+        Path {
+            x: parent.width * 0.42;
+            y: parent.height * 0.6;
+            width: parent.width * 0.16;
+            height: parent.height * 0.18;
+            fill: #C9A96E;
+            commands: "M 0 0 L 100 0 L 100 45 Q 100 85 50 100 Q 0 85 0 45 Z";
         }
+    }
+    // Feet.
+    for side in 2: Rectangle {
+        x: parent.width * (side == 0 ? 0.28 : 0.56);
+        y: parent.height * 0.8;
+        width: parent.width * 0.16;
+        height: parent.height * 0.1;
+        border-radius: self.height / 2;
+        background: #8A6A3D;
     }
 }
 
@@ -86,6 +105,7 @@ component CyberOwl inherits Rectangle {
         background: #6B7C95;
         border-width: 2px;
         border-color: Look.mood-color(mood);
+        animate border-color { duration: 240ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
         for side in 2: Rectangle {
             x: side == 0 ? parent.width * 0.12 : parent.width * 0.5;
             y: parent.height * 0.18;
@@ -142,12 +162,31 @@ component Sprite inherits Rectangle {
     in property <string> skin: "mini-sentinel";
     in property <string> mood: "idle";
     in property <string> label;
+    in property <bool> low-motion: false;
     accessible-role: button;
     accessible-label: label;
-    if skin == "cyber-owl": CyberOwl { width: 100%; height: 100%; mood: mood; }
-    if skin == "shield-fox": ShieldFox { width: 100%; height: 100%; mood: mood; }
-    if skin != "cyber-owl" && skin != "shield-fox": MiniSentinel { width: 100%; height: 100%; mood: mood; }
-    // Badges for the moods that need words-free emphasis.
+
+    // A slow, small rise and fall while calm. Off for alert, and when low motion is on.
+    property <bool> up: false;
+    property <bool> calm: !low-motion && (mood == "idle" || mood == "patrol" || mood == "happy" || mood == "sleep");
+    Timer {
+        interval: 1600ms;
+        running: calm;
+        triggered => { root.up = !root.up; }
+    }
+
+    // The body moves as one unit, so all skins share the same motion.
+    Rectangle {
+        y: calm && up ? -3px : 0px;
+        animate y { duration: 800ms; easing: ease-in-out; }
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        if skin == "cyber-owl": CyberOwl { width: 100%; height: 100%; mood: mood; }
+        if skin == "shield-fox": ShieldFox { width: 100%; height: 100%; mood: mood; }
+        if skin != "cyber-owl" && skin != "shield-fox": MiniSentinel { width: 100%; height: 100%; mood: mood; }
+    }
+    // Badges sit outside the body's motion; they also mark the mood in shape, not colour alone.
     if mood == "alert": Rectangle {
         x: parent.width - self.width - 2px;
         y: 2px;
@@ -155,7 +194,7 @@ component Sprite inherits Rectangle {
         height: 22px;
         border-radius: 11px;
         background: #EF4444;
-        Text { text: "!"; color: white; font-weight: 700; font-size: 15px; }
+        Text { text: "!"; color: white; font-weight: 700; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; }
     }
     if mood == "defend": Path {
         x: parent.width - 26px;
@@ -183,6 +222,8 @@ export component PetWindow inherits Window {
     in property <string> note;
     in property <string> sprite-label;
     in property <bool> rtl;
+    // Set when the person asks for less movement: no idle motion, no transitions.
+    in property <bool> low-motion: false;
     in property <length> sprite-x;
     in property <length> sprite-y;
     in property <length> sprite-size: 96px;
@@ -208,6 +249,7 @@ export component PetWindow inherits Window {
         skin: skin;
         mood: mood;
         label: sprite-label;
+        low-motion: low-motion;
         accessible-action-default => { root.sprite-clicked(); }
         TouchArea { clicked => { root.sprite-clicked(); } }
     }
@@ -220,20 +262,21 @@ export component PetWindow inherits Window {
         background: Look.card;
         border-color: Look.line;
         border-width: 1px;
-        border-radius: 12px;
+        border-radius: 14px;
         accessible-role: groupbox;
         accessible-label: mood-text;
         VerticalLayout {
-            padding: 14px;
-            spacing: 8px;
+            padding: 16px;
+            spacing: 10px;
             HorizontalLayout {
                 Text {
                     text: mood-text;
                     font-weight: 600;
                     font-size: 15px;
-                    color: Look.mood-color(mood);
+                    color: Look.ink;
                     horizontal-alignment: rtl ? right : left;
                     horizontal-stretch: 1;
+                    wrap: word-wrap;
                 }
                 Button { text: "×"; accessible-label: "Close"; horizontal-stretch: 0; clicked => { root.close-popover(); } }
             }

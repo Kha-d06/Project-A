@@ -40,6 +40,13 @@ pub fn input_for(event: &Event) -> Option<Input> {
     }
 }
 
+/// Whether the person asked for less motion: `QALAA_REDUCED_MOTION=1` or `true`.
+/// The Guardian does not read the operating system's setting yet, so this is the
+/// switch that turns off the idle movement and transitions.
+pub fn low_motion(value: Option<&str>) -> bool {
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "yes"))
+}
+
 pub fn skin_from(arg: Option<&str>) -> &'static str {
     arg.and_then(|a| SKINS.iter().find(|s| **s == a).copied()).unwrap_or(SKINS[0])
 }
@@ -215,6 +222,14 @@ pub fn clipboard_text(remaining_ms: u64, lang: Lang) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn low_motion_reads_the_switch() {
+        assert!(low_motion(Some("1")));
+        assert!(low_motion(Some(" TRUE ")));
+        assert!(!low_motion(Some("0")));
+        assert!(!low_motion(None));
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -60,7 +60,7 @@ export struct SettingsLabels {
 }
 export struct Labels {
     title: string, home: string, about: string, score: string, checks: string, actions: string,
-    actions-none: string, dock: string, go: string, palette-placeholder: string, palette-hint: string,
+    actions-none: string, action-priority: string, dock: string, go: string, palette-placeholder: string, palette-hint: string,
     offline-title: string, offline-body: string, retry: string, busy: string, about-body: string,
     ports: string, ports-title: string, ports-intro: string, ports-none: string, ports-new: string,
     ports-blocked: string, ports-trust: string, ports-block: string, ports-unblock: string, ports-prompt: string,
@@ -94,6 +94,7 @@ export struct Labels {
     mail: string, mail-title: string, mail-intro: string, mail-app-password: string, mail-host: string, mail-port: string,
     mail-user: string, mail-password: string, mail-connect: string, mail-check: string, mail-disconnect: string,
     settings: string, monitor: string, tools: string, reports: string,
+    group-protection: string, group-privacy: string, group-tools: string, group-app: string,
     browsing: string, brw-title: string, brw-intro: string, brw-history: string, brw-days: string, brw-check-history: string,
     brw-clear: string, brw-extensions: string, brw-check-extensions: string,
 }
@@ -216,36 +217,151 @@ component CheckLine inherits Rectangle {
     }
 }
 
-/// The page list; the same rail sits on the left, or on the right in Arabic.
+/// One page in the list: icon, label, and a clear active state. Keyboard: Tab to
+/// focus, Space or Enter to open. It is a checkable button for assistive tech.
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active;
+    callback activated();
+    height: 36px;
+    border-radius: 8px;
+    background: active ? Theme.elevated : (ta.has-hover ? Theme.line.transparentize(0.45) : transparent);
+    transform-scale: ta.pressed ? 0.97 : 1;
+    animate background { duration: 160ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+    animate transform-scale { duration: 160ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: active;
+    accessible-action-default => { root.activated(); }
+
+    // Active marker on the leading edge (right edge in Arabic).
+    if active: Rectangle {
+        x: Theme.rtl ? parent.width - self.width : 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 18px;
+        border-radius: 2px;
+        background: Theme.ink;
+    }
+    ta := TouchArea { clicked => { root.activated(); } }
+    fs := FocusScope {
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    // Keyboard focus ring: a border, drawn above the item.
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.ink;
+        border-radius: 8px;
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        if !Theme.rtl: Rectangle {
+            width: 18px;
+            Image {
+                y: (parent.height - self.height) / 2;
+                width: 18px;
+                height: 18px;
+                source: root.icon;
+                colorize: active ? Theme.ink : Theme.muted;
+            }
+        }
+        Text {
+            text: root.label;
+            font-family: Theme.font;
+            font-size: 14px;
+            font-weight: active ? 600 : 400;
+            color: active ? Theme.ink : Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            horizontal-alignment: Theme.rtl ? right : left;
+        }
+        if Theme.rtl: Rectangle {
+            width: 18px;
+            Image {
+                y: (parent.height - self.height) / 2;
+                width: 18px;
+                height: 18px;
+                source: root.icon;
+                colorize: active ? Theme.ink : Theme.muted;
+            }
+        }
+    }
+}
+
+/// A small heading that groups related pages.
+component NavGroup inherits Text {
+    font-family: Theme.font;
+    font-size: 11px;
+    font-weight: 600;
+    color: Theme.muted;
+    horizontal-alignment: Theme.rtl ? right : left;
+    accessible-role: none;
+}
+
+/// The page list. Pages are grouped, each with an icon; the same rail sits on the
+/// left, or on the right in Arabic.
 component NavRail inherits VerticalLayout {
     in property <Labels> labels;
     in property <string> palette-hint;
     in-out property <string> page;
-    width: 180px;
-    padding: 20px;
-    spacing: 6px;
-    Text { text: labels.title; font-size: 20px; font-weight: 600; color: Theme.ink; horizontal-alignment: Theme.rtl ? right : left; }
-    Rectangle { height: 12px; }
-    Button { text: labels.home; checkable: true; checked: page == "home"; clicked => { page = "home"; } }
-    Button { text: labels.scan; checkable: true; checked: page == "scan"; clicked => { page = "scan"; } }
-    Button { text: labels.quarantine; checkable: true; checked: page == "quarantine"; clicked => { page = "quarantine"; } }
-    Button { text: labels.protection; checkable: true; checked: page == "protection"; clicked => { page = "protection"; } }
-    Button { text: labels.posture; checkable: true; checked: page == "posture"; clicked => { page = "posture"; } }
-    Button { text: labels.privacy; checkable: true; checked: page == "privacy"; clicked => { page = "privacy"; } }
-    Button { text: labels.mail; checkable: true; checked: page == "mail"; clicked => { page = "mail"; } }
-    Button { text: labels.browsing; checkable: true; checked: page == "browsing"; clicked => { page = "browsing"; } }
-    Button { text: labels.network; checkable: true; checked: page == "network"; clicked => { page = "network"; } }
-    Button { text: labels.vpn; checkable: true; checked: page == "vpn"; clicked => { page = "vpn"; } }
-    Button { text: labels.ports; checkable: true; checked: page == "ports"; clicked => { page = "ports"; } }
-    Button { text: labels.credentials; checkable: true; checked: page == "credentials"; clicked => { page = "credentials"; } }
-    Button { text: labels.behaviour; checkable: true; checked: page == "behaviour"; clicked => { page = "behaviour"; } }
-    Button { text: labels.brokers; checkable: true; checked: page == "brokers"; clicked => { page = "brokers"; } }
-    Button { text: labels.monitor; checkable: true; checked: page == "monitor"; clicked => { page = "monitor"; } }
-    Button { text: labels.tools; checkable: true; checked: page == "tools"; clicked => { page = "tools"; } }
-    Button { text: labels.reports; checkable: true; checked: page == "reports"; clicked => { page = "reports"; } }
-    Button { text: labels.settings; checkable: true; checked: page == "settings"; clicked => { page = "settings"; } }
-    Button { text: labels.about; checkable: true; checked: page == "about"; clicked => { page = "about"; } }
-    Rectangle {}
+    width: 204px;
+    padding: 18px;
+    padding-top: 22px;
+    spacing: 2px;
+    Text {
+        text: labels.title;
+        font-size: 20px;
+        font-weight: 600;
+        color: Theme.ink;
+        font-family: Theme.font;
+        horizontal-alignment: Theme.rtl ? right : left;
+    }
+    Rectangle { height: 14px; }
+    // The page list scrolls when the window is short; the title and hint stay put.
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: 2px;
+        NavItem { label: labels.home; icon: @image-url("icons/home.svg"); active: page == "home"; activated => { page = "home"; } }
+        Rectangle { height: 10px; }
+        NavGroup { text: labels.group-protection; }
+        NavItem { label: labels.scan; icon: @image-url("icons/scan.svg"); active: page == "scan"; activated => { page = "scan"; } }
+        NavItem { label: labels.quarantine; icon: @image-url("icons/quarantine.svg"); active: page == "quarantine"; activated => { page = "quarantine"; } }
+        NavItem { label: labels.protection; icon: @image-url("icons/protection.svg"); active: page == "protection"; activated => { page = "protection"; } }
+        NavItem { label: labels.posture; icon: @image-url("icons/posture.svg"); active: page == "posture"; activated => { page = "posture"; } }
+        NavItem { label: labels.behaviour; icon: @image-url("icons/behaviour.svg"); active: page == "behaviour"; activated => { page = "behaviour"; } }
+        NavItem { label: labels.credentials; icon: @image-url("icons/credentials.svg"); active: page == "credentials"; activated => { page = "credentials"; } }
+        NavItem { label: labels.ports; icon: @image-url("icons/ports.svg"); active: page == "ports"; activated => { page = "ports"; } }
+        Rectangle { height: 10px; }
+        NavGroup { text: labels.group-privacy; }
+        NavItem { label: labels.privacy; icon: @image-url("icons/privacy.svg"); active: page == "privacy"; activated => { page = "privacy"; } }
+        NavItem { label: labels.mail; icon: @image-url("icons/mail.svg"); active: page == "mail"; activated => { page = "mail"; } }
+        NavItem { label: labels.browsing; icon: @image-url("icons/browsing.svg"); active: page == "browsing"; activated => { page = "browsing"; } }
+        NavItem { label: labels.network; icon: @image-url("icons/network.svg"); active: page == "network"; activated => { page = "network"; } }
+        NavItem { label: labels.vpn; icon: @image-url("icons/vpn.svg"); active: page == "vpn"; activated => { page = "vpn"; } }
+        NavItem { label: labels.brokers; icon: @image-url("icons/brokers.svg"); active: page == "brokers"; activated => { page = "brokers"; } }
+        Rectangle { height: 10px; }
+        NavGroup { text: labels.group-tools; }
+        NavItem { label: labels.monitor; icon: @image-url("icons/monitor.svg"); active: page == "monitor"; activated => { page = "monitor"; } }
+        NavItem { label: labels.tools; icon: @image-url("icons/tools.svg"); active: page == "tools"; activated => { page = "tools"; } }
+        NavItem { label: labels.reports; icon: @image-url("icons/reports.svg"); active: page == "reports"; activated => { page = "reports"; } }
+        Rectangle { height: 10px; }
+        NavGroup { text: labels.group-app; }
+        NavItem { label: labels.settings; icon: @image-url("icons/settings.svg"); active: page == "settings"; activated => { page = "settings"; } }
+        NavItem { label: labels.about; icon: @image-url("icons/about.svg"); active: page == "about"; activated => { page = "about"; } }
+        }
+    }
     Text { text: palette-hint; font-size: 13px; color: Theme.muted; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
 }
 
@@ -591,7 +707,7 @@ export component App inherits Window {
                             Muted { text: labels.offline-body; }
                             HorizontalLayout {
                                 alignment: Theme.rtl ? end : start;
-                                Button { text: labels.retry; primary: true; clicked => { root.retry(); } }
+                                Button { text: labels.retry; primary: true; height: 36px; horizontal-stretch: 0; clicked => { root.retry(); } }
                             }
                         }
                     }
@@ -668,9 +784,22 @@ export component App inherits Window {
                                         padding: 14px;
                                         spacing: 12px;
                                         VerticalLayout {
-                                            spacing: 2px;
+                                            spacing: 4px;
                                             horizontal-stretch: 1;
-                                            Text { text: card.title; font-size: 14px; font-weight: 600; color: Theme.ink; horizontal-alignment: Theme.rtl ? right : left; }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: Theme.rtl ? end : start;
+                                                Text { text: card.title; font-size: 14px; font-weight: 600; color: Theme.ink; horizontal-alignment: Theme.rtl ? right : left; vertical-alignment: center; }
+                                                // Priority is also said in words, not only by the border.
+                                                if card.priority == 1: Rectangle {
+                                                    height: 20px;
+                                                    width: priority-text.preferred-width + 14px;
+                                                    border-width: 1px;
+                                                    border-color: Theme.attention;
+                                                    border-radius: 4px;
+                                                    priority-text := Text { text: labels.action-priority; font-size: 11px; font-weight: 600; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
+                                                }
+                                            }
                                             Muted { text: card.detail; }
                                         }
                                         Button {

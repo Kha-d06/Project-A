@@ -124,7 +124,8 @@ pub fn parse_iso(iso: &str) -> Option<i64> {
     Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
 }
 
-/// "3 hours ago", in either language. Future times read as "just now".
+/// "2 min ago", "3 h ago", "Just now", or "Never scanned" when the time is missing
+/// or not a valid ISO timestamp. Future times read as "just now".
 pub fn relative(iso: Option<&str>, now: i64, lang: Lang) -> String {
     let Some(then) = iso.and_then(parse_iso) else {
         return t(lang, "fresh.never").to_owned();
@@ -132,12 +133,12 @@ pub fn relative(iso: Option<&str>, now: i64, lang: Lang) -> String {
     let secs = (now - then).max(0);
     let (n, unit_en, unit_ar) = match secs {
         s if s < 60 => return t(lang, "fresh.just_now").to_owned(),
-        s if s < 3600 => (s / 60, "minute", "دقيقة"),
-        s if s < 86_400 => (s / 3600, "hour", "ساعة"),
-        s => (s / 86_400, "day", "يوم"),
+        s if s < 3600 => (s / 60, "min", "دقيقة"),
+        s if s < 86_400 => (s / 3600, "h", "ساعة"),
+        s => (s / 86_400, "d", "يوم"),
     };
     match lang {
-        Lang::En => format!("{n} {unit_en}{} ago", if n == 1 { "" } else { "s" }),
+        Lang::En => format!("{n} {unit_en} ago"),
         Lang::Ar => format!("منذ {n} {unit_ar}"),
     }
 }
@@ -2135,12 +2136,12 @@ mod tests {
         let view = browsing_view(&status, now, Lang::En);
         assert_eq!(
             view.history_summary,
-            "1 visit(s) to a dangerous site in the last 30 days. Checked 1 hour ago."
+            "1 visit(s) to a dangerous site in the last 30 days. Checked 1 h ago."
         );
         assert_eq!(view.matches[0].0, "bad.example");
         assert!(view.matches[0].1.contains("its domain is on the list"));
         assert_eq!(view.unreadable, ["Chrome Default: The history file is locked while Chrome is open"]);
-        assert_eq!(view.extensions_summary, "1 extension(s), 1 worth a look. Checked 1 hour ago.");
+        assert_eq!(view.extensions_summary, "1 extension(s), 1 worth a look. Checked 1 h ago.");
         assert!(view.extensions[0].1.contains("wasn't installed from the store"));
         let empty = qalaa_ipc::BrowsingStatus {
             linked: false,
@@ -2160,7 +2161,7 @@ mod tests {
         let now = parse_iso("2026-11-25T13:00:00Z").expect("time");
         let view = mail_view(&status, now, Lang::En);
         assert_eq!(view.account, "me@example.com on imap.example.com");
-        assert_eq!(view.summary, "1 message(s) show warning signs. Checked 1 hour ago.");
+        assert_eq!(view.summary, "1 message(s) show warning signs. Checked 1 h ago.");
         assert_eq!(view.results[0].0, "Your parcel is waiting");
         assert!(view.results[0].1.contains("The sender's name doesn't match its address"));
         assert!(view.results[1].1.ends_with("links not checked (server unreachable)"));
@@ -2189,7 +2190,7 @@ mod tests {
         assert_eq!(view.locks[0].detail, "Allowed");
         assert!(view.locks[1].blocked);
         assert_eq!(view.uses[0].0, "zoom is using the camera now");
-        assert_eq!(view.uses[1], ("zoom used the camera".to_owned(), "5 minutes ago".to_owned()));
+        assert_eq!(view.uses[1], ("zoom used the camera".to_owned(), "5 min ago".to_owned()));
         assert!(view.clipboard_armed);
         assert_eq!(view.vault_url, "https://qalaa.example.org/dashboard/passwords");
         assert!(view.web_note.is_empty());
@@ -2243,7 +2244,7 @@ mod tests {
         let status: qalaa_ipc::PostureStatus = serde_json::from_value(json["status"].clone()).expect("status");
         let now = parse_iso("2026-11-25T13:00:00Z").expect("time");
         let view = posture_view(&status, now, Lang::En);
-        assert_eq!(view.score_text, "Security posture 100/100, checked 1 hour ago");
+        assert_eq!(view.score_text, "Security posture 100/100, checked 1 h ago");
         // The check that couldn't run is listed, after the ones that could, and says so.
         assert_eq!(
             view.checks[0].2, "unknown",
@@ -2307,7 +2308,7 @@ mod tests {
         let view = network_view(&status, now, Lang::En);
         assert_eq!(
             view.summary,
-            "3 devices on 192.168.1.0/24, scanned 1 hour ago · next scan at 00:00 UTC"
+            "3 devices on 192.168.1.0/24, scanned 1 h ago · next scan at 00:00 UTC"
         );
         let badges: Vec<&str> = view.devices.iter().map(|d| d.badge.as_str()).collect();
         assert_eq!(badges, ["router", "self", "new"]);
@@ -2424,7 +2425,7 @@ mod tests {
         assert_eq!(view.toggles[0].hint, "Checks each new file in: /home/me/Downloads");
         assert_eq!(view.halted[0].id, "4242");
         assert_eq!(view.halted[0].title, "Program 4242 was frozen");
-        assert!(view.notes[0].0.starts_with("Possible ransomware activity, 30 minutes ago"));
+        assert!(view.notes[0].0.starts_with("Possible ransomware activity, 30 min ago"));
         assert!(!view.show_cfa);
 
         let windows: qalaa_ipc::ProtectionStatus = serde_json::from_value(json["windows"].clone()).expect("windows");
@@ -2484,7 +2485,7 @@ mod tests {
         assert!(view.rows[1].detail.starts_with("No known threat"));
         assert!(view.rows[2].quarantined && !view.rows[2].can_quarantine);
         assert!(view.rows[0].can_quarantine);
-        assert_eq!(view.summary, "Last scan: 3 files, 2 found, 59 minutes ago");
+        assert_eq!(view.summary, "Last scan: 3 files, 2 found, 59 min ago");
         // No native engine on the fixture's computer: said plainly.
         assert!(view.engines.contains("ClamAV") && view.engines.contains("isn't installed"));
         let mut running = status.clone();
@@ -2635,10 +2636,16 @@ mod tests {
     fn freshness_in_both_languages() {
         let now = parse_iso(NOW).expect("now");
         assert_eq!(relative(Some("2026-11-24T11:59:30Z"), now, Lang::En), "just now");
-        assert_eq!(relative(Some("2026-11-24T11:00:00Z"), now, Lang::En), "1 hour ago");
-        assert_eq!(relative(Some("2026-11-21T08:00:00Z"), now, Lang::En), "3 days ago");
+        assert_eq!(relative(Some("2026-11-24T11:00:00Z"), now, Lang::En), "1 h ago");
+        assert_eq!(relative(Some("2026-11-24T11:58:00Z"), now, Lang::En), "2 min ago");
+        assert_eq!(relative(Some("2026-11-21T08:00:00Z"), now, Lang::En), "3 d ago");
         assert_eq!(relative(Some("2026-11-24T11:15:00Z"), now, Lang::Ar), "منذ 45 دقيقة");
-        assert_eq!(relative(None, now, Lang::En), "never");
+        assert_eq!(relative(None, now, Lang::En), "Never scanned");
+        assert_eq!(
+            relative(Some("not a date"), now, Lang::En),
+            "Never scanned",
+            "invalid times read as never scanned"
+        );
         assert_eq!(relative(Some("2027-01-01T00:00:00Z"), now, Lang::En), "just now");
     }
 
@@ -2648,9 +2655,14 @@ mod tests {
         assert_eq!(view.state, "at_risk");
         assert_eq!(view.state_text, "At risk");
         assert_eq!(view.checks[0].label, "Malware fingerprints");
-        assert_eq!(view.checks[0].freshness, "3 days ago");
+        assert_eq!(view.checks[0].freshness, "3 d ago");
         assert_eq!(view.checks[1].status_text, "Off");
         assert_eq!(view.actions[0].title, "Review recent threats");
+        // Every action names what its button does; none falls back to a generic label.
+        assert!(view
+            .actions
+            .iter()
+            .all(|a| !a.button.is_empty() && a.button != "Do it" && a.button != "Open"));
         assert!(view.actions.windows(2).all(|w| w[0].priority <= w[1].priority));
         let arabic = home_view(&fixture(), parse_iso(NOW).expect("now"), Lang::Ar);
         assert_eq!(arabic.state_text, "في خطر");
@@ -2683,7 +2695,7 @@ mod tests {
         let view = home_view(&model, 0, Lang::En);
         assert_eq!(view.actions[0].title, "A new keyboard was connected");
         assert_eq!(view.actions[0].button, "I plugged it in");
-        assert_eq!(view.actions[1].button, "Do it");
+        assert_eq!(view.actions[1].button, "Open threat timeline");
         assert_eq!(home_view(&model, 0, Lang::Ar).actions[0].button, "أنا وصلتها");
     }
 
@@ -2986,7 +2998,7 @@ mod tests {
         );
         assert_eq!(
             view.account_detail,
-            "Last contact with the server: 5 minutes ago · Requests from your Qalaa account since the service started: 1, the latest 5 minutes ago."
+            "Last contact with the server: 5 min ago · Requests from your Qalaa account since the service started: 1, the latest 5 min ago."
         );
         let ar = settings_view(&data, now, Lang::Ar);
         assert!(!ar.account_detail.contains("Requests"));
@@ -3069,7 +3081,7 @@ mod tests {
         let reply = serde_json::json!({ "files": 3, "bytes": 10, "created": "2026-11-29T09:00:00.000Z", "skippedInBackup": 0, "file": "Qalaa-backup-20261129-090000.sbk", "restoredTo": "/home/me/Restored" });
         assert_eq!(
             backup_result_text("backup.verify", &reply, now, Lang::En).as_deref(),
-            Some("Qalaa-backup-20261129-090000.sbk is intact: 3 files, made 1 day ago.")
+            Some("Qalaa-backup-20261129-090000.sbk is intact: 3 files, made 1 d ago.")
         );
         assert_eq!(
             backup_result_text("backup.restore", &reply, now, Lang::En).as_deref(),

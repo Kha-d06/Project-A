@@ -14,8 +14,8 @@ use qalaa_guardian_pet::hit::{HitAction, HitController};
 use qalaa_guardian_pet::mood::{Input, Mood, Pet, Timing};
 use qalaa_guardian_pet::platform::{plan, Os};
 use qalaa_guardian_pet::{
-    actions, actions_with, clipboard_text, credential_actions, credential_alert, credential_text, input_for, layout, mood_text, skin_from,
-    text, Lang, Layout, PetWindow, SPRITE,
+    actions, actions_with, clipboard_text, credential_actions, credential_alert, credential_text, input_for, layout, low_motion, mood_text,
+    skin_from, text, Lang, Layout, PetWindow, SPRITE,
 };
 use qalaa_ipc::{Client, Message, Stream};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
@@ -197,6 +197,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let lang = Lang::detect(arg("--lang").as_deref());
     let window = PetWindow::new()?;
     window.set_skin(skin_from(arg("--skin").as_deref()).into());
+    window.set_low_motion(low_motion(std::env::var("QALAA_REDUCED_MOTION").ok().as_deref()));
     window.set_rtl(lang == Lang::Ar);
     window.set_sprite_label(text("sprite", lang).into());
     window.set_note(overlay.note.unwrap_or("").into());

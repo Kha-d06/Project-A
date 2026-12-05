@@ -52,11 +52,11 @@ fn command_centre_interface() {
     assert_eq!(ring.len(), 1);
     assert_eq!(ring[0].accessible_value().as_deref(), Some("36%"));
     assert_eq!(
-        labelled(&app, "Malware fingerprints: Needs a look, 3 days ago").len(),
+        labelled(&app, "Malware fingerprints: Needs a look, 3 d ago").len(),
         1,
         "check row with freshness"
     );
-    assert_eq!(labelled(&app, "Real-time file checks: Off, never").len(), 1);
+    assert_eq!(labelled(&app, "Real-time file checks: Off, Never scanned").len(), 1);
 
     // Action queue: the button carries the action's name and calls back with its id.
     let ran = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -365,7 +365,7 @@ fn command_centre_interface() {
         let calls = Rc::clone(&scan_calls);
         app.on_scan_deep(move || calls.borrow_mut().push("deep".to_owned()));
     }
-    assert_eq!(labelled(&app, "Last scan: 3 files, 2 found, 59 minutes ago").len(), 1);
+    assert_eq!(labelled(&app, "Last scan: 3 files, 2 found, 59 min ago").len(), 1);
     // Suspicious and not yet in quarantine: can be moved. Already quarantined: no button.
     assert_eq!(labelled(&app, "Move to quarantine: setup.js").len(), 1);
     assert!(labelled(&app, "Move to quarantine: invoice.pdf.exe").is_empty());
@@ -615,7 +615,7 @@ fn command_centre_interface() {
         let calls = Rc::clone(&pos_calls);
         app.on_pos_action(move |action, value| calls.borrow_mut().push(format!("{action} {value}")));
     }
-    assert!(!labelled(&app, "Security posture 100/100, checked 1 hour ago").is_empty());
+    assert!(!labelled(&app, "Security posture 100/100, checked 1 h ago").is_empty());
     assert!(!labelled(&app, "Secure Boot — couldn't check").is_empty());
     labelled(&app, "Check now")[0].invoke_accessible_default_action();
     labelled(&app, "Switch off: miner")[0].invoke_accessible_default_action();
@@ -699,7 +699,7 @@ fn command_centre_interface() {
     app.set_mail_password_input("app-password".into());
     labelled(&app, "Connect and check")[0].invoke_accessible_default_action();
     qalaa_command::set_mail(&app, &qalaa_command::view::mail_view(&connected, mail_now, Lang::En));
-    assert!(!labelled(&app, "1 message(s) show warning signs. Checked 1 hour ago.").is_empty());
+    assert!(!labelled(&app, "1 message(s) show warning signs. Checked 1 h ago.").is_empty());
     assert!(
         labelled(&app, "Connect and check").is_empty(),
         "connected with a saved password: no form"
@@ -729,7 +729,7 @@ fn command_centre_interface() {
         let calls = Rc::clone(&brw_calls);
         app.on_brw_action(move |action| calls.borrow_mut().push(action.to_string()));
     }
-    assert!(!labelled(&app, "1 visit(s) to a dangerous site in the last 30 days. Checked 1 hour ago.").is_empty());
+    assert!(!labelled(&app, "1 visit(s) to a dangerous site in the last 30 days. Checked 1 h ago.").is_empty());
     labelled(&app, "Check history")[0].invoke_accessible_default_action();
     labelled(&app, "Forget these results")[0].invoke_accessible_default_action();
     labelled(&app, "Check extensions")[0].invoke_accessible_default_action();
